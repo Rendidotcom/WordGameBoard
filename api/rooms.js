@@ -85,6 +85,7 @@ export default async function handler(req, res) {
     return sendJson(res, 200, {
       room: serializeRoomForUser(result.room, authenticated.user.id),
       move: result.move,
+      personalMove: result.personalMove ?? result.move,
       personalWallet: result.personalWallet,
     });
   }

@@ -250,7 +250,7 @@ wss.on("connection", async (ws, req) => {
             JSON.stringify({
               type: "wallet:updated",
               wallet: result.personalWallet,
-              move: result.move,
+              move: result.personalMove ?? result.move,
             }),
           );
           await broadcastRoom(meta.roomCode, result.move);

@@ -1,6 +1,6 @@
-import { getProfile, logout } from "./auth.js?v=3";
-import { createMultiplayerController } from "./multiplayer-ui.js?v=3";
-import { createRewardsController, playCelebrationChime } from "./rewards-ui.js?v=3";
+import { getProfile, logout } from "./auth.js?v=4";
+import { createMultiplayerController } from "./multiplayer-ui.js?v=4";
+import { createRewardsController, playCelebrationChime } from "./rewards-ui.js?v=4";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -64,6 +64,9 @@ const elements = {
   rack: document.getElementById("rack"),
   username: document.getElementById("user-name"),
   points: document.getElementById("user-points"),
+  accountSummaryBtn: document.getElementById("account-summary-btn"),
+  accountPointsPill: document.getElementById("account-points-pill"),
+  headerHistoryCount: document.getElementById("header-history-count"),
   wordPreview: document.getElementById("word-preview"),
   wordPoints: document.getElementById("word-points"),
   submit: document.getElementById("submit-word"),
@@ -162,11 +165,26 @@ function switchView(viewName) {
   }
 }
 
+function flashHeaderPoints() {
+  if (!elements.accountPointsPill) return;
+  elements.accountPointsPill.classList.remove("points-flash");
+  void elements.accountPointsPill.offsetWidth;
+  elements.accountPointsPill.classList.add("points-flash");
+  setTimeout(() => elements.accountPointsPill?.classList.remove("points-flash"), 700);
+}
+
 function updateHeaderAccount() {
   if (!profile) return;
   elements.username.textContent = profile.username;
   const available = profile.availablePoints ?? profile.points ?? 0;
+  const prev = Number(elements.points.textContent || "0");
   elements.points.textContent = available.toString();
+  if (available > prev) {
+    flashHeaderPoints();
+  }
+  if (elements.headerHistoryCount) {
+    elements.headerHistoryCount.textContent = `${latestMoves.length} kata`;
+  }
 
   if (elements.userEmblemInline) {
     const equipped = rewardsController.getCatalogItem(profile.equippedEmblem);
@@ -582,6 +600,11 @@ async function submitWord() {
     const data = await response.json().catch(() => ({
       error: "Server mengembalikan respons yang tidak valid",
     }));
+    if (response.status === 401) {
+      showStatus("Sesi berakhir, mengarahkan ke halaman masuk...", true);
+      setTimeout(() => window.location.replace("login.html"), 1000);
+      return;
+    }
     if (!response.ok) throw new Error(data.error || "Kata tidak dapat dikirim");
 
     for (const index of candidate.indexes) {
@@ -670,6 +693,7 @@ if (elements.languageOptions) {
   });
 }
 elements.status?.addEventListener("click", () => showStatus(""));
+elements.accountSummaryBtn?.addEventListener("click", () => switchView("dashboard"));
 elements.logout.addEventListener("click", async () => {
   try {
     await logout();

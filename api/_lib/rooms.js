@@ -535,6 +535,7 @@ export async function submitRoomMove(code, user, placements) {
   currentPlayer.wordsCount += 1;
   room.consecutivePasses = 0;
 
+  const createdAt = new Date().toISOString();
   const moveRecord = {
     id: crypto.randomUUID(),
     userId: currentPlayer.id,
@@ -542,8 +543,10 @@ export async function submitRoomMove(code, user, placements) {
     word: word.toLowerCase(),
     points: earnedPoints,
     language: room.language,
+    mode: "multiplayer",
     turnNumber: room.turnNumber,
-    createdAt: new Date().toISOString(),
+    createdAt,
+    created_at: createdAt,
   };
   room.moves.unshift(moveRecord);
 
@@ -576,6 +579,7 @@ export async function submitRoomMove(code, user, placements) {
     ok: true,
     room,
     move: moveRecord,
+    personalMove: creditResult.move,
     personalWallet: creditResult.wallet,
   };
 }

@@ -1,5 +1,5 @@
-import { apiRequest } from "./auth.js?v=3";
-import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=3";
+import { apiRequest } from "./auth.js?v=4";
+import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=4";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -687,8 +687,8 @@ export function createMultiplayerController({
           placements,
         }),
       });
-      if (data.personalWallet || data.move) {
-        onWalletUpdated(data.personalWallet ?? null, data.move ?? null);
+      if (data.personalWallet || data.personalMove || data.move) {
+        onWalletUpdated(data.personalWallet ?? null, data.personalMove ?? data.move ?? null);
       }
       applyRoomState(data.room, data.move);
       if (data.move) {
@@ -699,6 +699,11 @@ export function createMultiplayerController({
         );
       }
     } catch (error) {
+      if (error?.status === 401) {
+        onStatus("Sesi berakhir, mengarahkan ke halaman masuk...", true);
+        setTimeout(() => window.location.replace("login.html"), 1000);
+        return;
+      }
       onStatus(error.message, true);
       els.submitBtn.disabled = !isMyTurn();
     } finally {

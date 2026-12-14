@@ -423,9 +423,14 @@ const accountExtras = new Map();
 
 let persistFilePath = null;
 
+function getDefaultPersistencePath() {
+  return path.join(process.cwd(), ".data", "wordgameboard-state.json");
+}
+
 function persistToDisk() {
   if (!persistFilePath) return;
   try {
+    fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
     const payload = {
       users: [...mockStore.usersByEmail.values()],
       sessions: [...mockStore.sessionsByAccessToken.values()],
@@ -440,12 +445,19 @@ function persistToDisk() {
 }
 
 export function enableDiskPersistence(
-  filePath = path.join(os.tmpdir(), "wordgameboard-state.json"),
+  filePath = getDefaultPersistencePath(),
 ) {
+  if (persistFilePath === filePath) return;
   persistFilePath = filePath;
   try {
-    if (!fs.existsSync(persistFilePath)) return;
-    const raw = fs.readFileSync(persistFilePath, "utf8");
+    const legacyPath = path.join(os.tmpdir(), "wordgameboard-state.json");
+    const sourcePath = fs.existsSync(persistFilePath)
+      ? persistFilePath
+      : fs.existsSync(legacyPath)
+        ? legacyPath
+        : null;
+    if (!sourcePath) return;
+    const raw = fs.readFileSync(sourcePath, "utf8");
     const parsed = JSON.parse(raw);
     for (const u of parsed.users ?? []) {
       if (u?.email && u?.id) {
@@ -463,16 +475,27 @@ export function enableDiskPersistence(
       if (p?.id) mockStore.profiles.set(p.id, p);
     }
     if (Array.isArray(parsed.moves)) {
-      mockStore.moves.push(...parsed.moves);
+      for (const m of parsed.moves) {
+        if (m?.id && !mockStore.moves.some((x) => x.id === m.id)) {
+          mockStore.moves.push(m);
+        }
+      }
     }
     for (const [userId, extras] of parsed.accountExtras ?? []) {
-      if (userId && extras) {
+      if (userId && extras && !accountExtras.has(userId)) {
         accountExtras.set(userId, extras);
       }
     }
   } catch {
     // Ignore corrupt or missing cache file
   }
+}
+
+const isTestProcess =
+  Boolean(process.env.NODE_TEST_CONTEXT) ||
+  process.argv.some((arg) => arg.includes("test"));
+if (!isTestProcess) {
+  enableDiskPersistence();
 }
 
 function getOrCreateExtras(userId) {

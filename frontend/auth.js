@@ -14,7 +14,9 @@ export async function apiRequest(path, options = {}) {
   }));
 
   if (!response.ok) {
-    throw new Error(data.error || "Request failed");
+    const err = new Error(data.error || "Request failed");
+    err.status = response.status;
+    throw err;
   }
 
   return data;

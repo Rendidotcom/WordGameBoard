@@ -30,6 +30,7 @@ export function submitRoomMove(
   ok: boolean;
   error?: string;
   move?: unknown;
+  personalMove?: unknown;
   personalWallet?: unknown;
 }>;
 export function passRoomTurn(

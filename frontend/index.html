@@ -1,233 +1,65 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Word Game Board</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%230072b9'/%3E%3Ctext x='50%' y='55%' dominant-baseline='middle' text-anchor='middle' font-size='60' fill='white'%3EW%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Play WordGameBoard and build your score.">
+  <title>WordGameBoard</title>
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px;">
-    <h2>Welcome, <span id="userName">Nama</span>!</h2>
-    <button id="logoutBtn" style="padding: 5px 10px; background-color: crimson; color: white; border: none; border-radius: 5px; cursor: pointer;">
-      Logout
-    </button>
-  </div>
+  <header>
+    <h1>WordGameBoard</h1>
+  </header>
 
-  <!-- AUTH -->
-  <div id="auth">
-    <h2>Register</h2>
-    <input type="text" id="reg-username" placeholder="Username" />
-    <input type="email" id="reg-email" placeholder="Email" />
-    <input type="password" id="reg-pass" placeholder="Password" />
-    <button id="btn-register">Register</button>
+  <main>
+    <section id="auth" class="panel">
+      <h2>Register</h2>
+      <form id="register-form">
+        <label for="register-username">Username</label>
+        <input id="register-username" name="username" type="text" minlength="3" maxlength="30" required>
 
-    <h2>Login</h2>
-    <input type="email" id="log-email" placeholder="Email" />
-    <input type="password" id="log-pass" placeholder="Password" />
-    <button id="btn-login">Login</button>
-  </div>
+        <label for="register-email">Email</label>
+        <input id="register-email" name="email" type="email" required>
 
-  <!-- Mode Selection -->
-  <div id="mode-selection" class="hidden">
-    <h2>Choose Game Mode</h2>
-    <button id="btn-solo">Play Solo</button>
-    <button id="btn-multi">Play Multiplayer</button>
-  </div>
+        <label for="register-password">Password</label>
+        <input id="register-password" name="password" type="password" minlength="8" required>
 
-  <!-- Solo Game -->
-  <div id="solo-game" class="hidden">
-    <h2>Solo Mode</h2>
-    <p>Points: <span id="user-points">0</span></p>
-    <div id="board-container"></div>
-    <input type="text" id="word-input" placeholder="Enter a word" />
-    <button id="btn-submit">Submit</button>
-    <h3>Word List</h3>
-    <ul id="word-list"></ul>
-  </div>
+        <button type="submit">Register</button>
+      </form>
 
-  <!-- Multiplayer -->
-  <div id="multi-game" class="hidden">
-    <h2>Multiplayer Mode</h2>
-    <div id="multi-container"></div>
-  </div>
+      <h2>Login</h2>
+      <form id="login-form">
+        <label for="login-email">Email</label>
+        <input id="login-email" name="email" type="email" required>
 
-  <!-- SCRIPT -->
-  <script type="module">
-    import { initBoard } from './components/board.js';
-    import { updateScoreBoard } from './components/scoreBoard.js';
-    import { supabase } from './supabaseClient.js';
-    import './components/multiplayer.js';
+        <label for="login-password">Password</label>
+        <input id="login-password" name="password" type="password" required>
 
-    const authDiv = document.getElementById('auth');
-    const modeDiv = document.getElementById('mode-selection');
-    const soloDiv = document.getElementById('solo-game');
-    const multiDiv = document.getElementById('multi-game');
-    const uname = document.getElementById('userName');
-    const upoints = document.getElementById('user-points');
-    const wlist = document.getElementById('word-list');
-    const wordInput = document.getElementById('word-input');
-    const logoutBtn = document.getElementById('logoutBtn');
+        <button type="submit">Login</button>
+      </form>
+    </section>
 
-    let currentUser = null;
-    let currentMode = null;
+    <section id="game" class="panel hidden">
+      <div class="game-header">
+        <h2>Welcome, <span id="user-name"></span></h2>
+        <button id="logout" type="button" class="secondary">Logout</button>
+      </div>
+      <p>Points: <strong id="user-points">0</strong></p>
 
-    async function register() {
-      const username = document.getElementById('reg-username').value;
-      const email = document.getElementById('reg-email').value;
-      const password = document.getElementById('reg-pass').value;
+      <label for="word-input">Enter a word</label>
+      <div class="word-controls">
+        <input id="word-input" type="text" maxlength="30" autocomplete="off">
+        <button id="submit-word" type="button">Submit</button>
+      </div>
 
-      if (!username || !email || !password) {
-        alert('All fields are required!');
-        return;
-      }
+      <h3>Words</h3>
+      <ul id="word-list"></ul>
+    </section>
 
-      const { data, error } = await supabase.auth.signUp({ email, password });
-      if (error) {
-        alert(error.message);
-        return;
-      }
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
 
-      const userId = data.user?.id ?? data.session?.user.id;
-      if (!userId) {
-        alert('User ID not found after registration.');
-        return;
-      }
-
-      const { error: insertError } = await supabase
-        .from('ProfileScores')
-        .insert([{ id: userId, username, points: 0 }]);
-      if (insertError) {
-        alert('Failed to save user profile: ' + insertError.message);
-        return;
-      }
-
-      alert('Registration successful! Please log in.');
-    }
-
-    async function login() {
-      const email = document.getElementById('log-email').value;
-      const password = document.getElementById('log-pass').value;
-
-      if (!email || !password) {
-        alert('Both email and password are required!');
-        return;
-      }
-
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) {
-        alert(error.message);
-        return;
-      }
-
-      const userId = data.user?.id;
-      const { data: profile, error: profileError } = await supabase
-        .from('ProfileScores')
-        .select('*')
-        .eq('id', userId)
-        .single();
-      if (profileError) {
-        alert('Failed to load profile: ' + profileError.message);
-        return;
-      }
-
-      currentUser = profile;
-      uname.textContent = currentUser.username;
-      authDiv.classList.add('hidden');
-      modeDiv.classList.remove('hidden');
-    }
-
-    function startSoloMode() {
-      currentMode = 'solo';
-      modeDiv.classList.add('hidden');
-      soloDiv.classList.remove('hidden');
-      upoints.textContent = currentUser.points;
-      initBoard('board-container');
-    }
-
-    function startMultiplayerMode() {
-      currentMode = 'multi';
-      modeDiv.classList.add('hidden');
-      multiDiv.classList.remove('hidden');
-    }
-
-    async function validateWord(word) {
-      const englishWordPattern = /^[a-zA-Z]+$/;
-      if (!englishWordPattern.test(word)) return false;
-
-      try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 5000);
-        const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${word}`, {
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-        return res.ok;
-      } catch (err) {
-        console.error('Validation error:', err);
-        return true;
-      }
-    }
-
-    async function updateScore() {
-      if (!currentUser || currentMode !== 'solo') return;
-
-      const word = wordInput.value.trim().toLowerCase();
-      if (!word) {
-        alert('Please enter a word');
-        return;
-      }
-
-      const isValid = await validateWord(word);
-      if (!isValid) {
-        alert('Invalid word!');
-        return;
-      }
-
-      const points = word.length;
-      const { error } = await supabase
-        .from('ProfileScores')
-        .update({ points: currentUser.points + points })
-        .eq('id', currentUser.id);
-
-      if (error) {
-        alert('Failed to update score: ' + error.message);
-        return;
-      }
-
-      currentUser.points += points;
-      upoints.textContent = currentUser.points;
-      updateScoreBoard(currentUser.username, currentUser.points);
-
-      const li = document.createElement('li');
-      li.textContent = `Word: ${word} | +${points} Points`;
-      wlist.appendChild(li);
-      wordInput.value = '';
-    }
-
-    function logout() {
-      supabase.auth.signOut();
-      currentUser = null;
-      currentMode = null;
-      authDiv.classList.remove('hidden');
-      modeDiv.classList.add('hidden');
-      soloDiv.classList.add('hidden');
-      multiDiv.classList.add('hidden');
-      ['reg-username', 'reg-email', 'reg-pass', 'log-email', 'log-pass'].forEach(id => {
-        document.getElementById(id).value = '';
-      });
-      wlist.innerHTML = '';
-      wordInput.value = '';
-      upoints.textContent = '0';
-    }
-
-    document.getElementById('btn-register').addEventListener('click', register);
-    document.getElementById('btn-login').addEventListener('click', login);
-    document.getElementById('btn-submit').addEventListener('click', updateScore);
-    document.getElementById('btn-solo').addEventListener('click', startSoloMode);
-    document.getElementById('btn-multi').addEventListener('click', startMultiplayerMode);
-    logoutBtn.addEventListener('click', logout);
-  </script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

@@ -1,24 +1,10 @@
-import { supabase } from './supabaseClient';
+import type { VercelRequest, VercelResponse } from "@vercel/node";
+import { requireMethod, sendJson } from "./_lib/http";
 
-export default async function handler(req: Request): Promise<Response> {
-  if (req.method !== 'POST') {
-    return new Response(JSON.stringify({ message: 'Method not allowed' }), {
-      status: 405,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }
-
-  const { error } = await supabase.auth.signOut();
-
-  if (error) {
-    return new Response(JSON.stringify({ message: error.message }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }
-
-  return new Response(JSON.stringify({ message: 'Logged out' }), {
-    status: 200,
-    headers: { 'Content-Type': 'application/json' },
-  });
+export default async function handler(
+  req: VercelRequest,
+  res: VercelResponse,
+): Promise<VercelResponse> {
+  if (!requireMethod(req, res, "POST")) return res;
+  return sendJson(res, 200, { message: "Logged out" });
 }

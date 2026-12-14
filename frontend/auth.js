@@ -1,28 +1,61 @@
-// Inisialisasi Supabase
-const supabase = createClient('https://tkckumxywpobbnklyhit.supabase.co', 'YOUR_PUBLIC_ANON_KEY');
+const SESSION_KEY = "word-game-board-session";
 
-// Fungsi login
-async function login(email, password) {
-  const { error } = await supabase.auth.signInWithPassword({ email, password });
-  if (error) {
-    alert('Login gagal: ' + error.message);
-  } else {
-    window.location.href = '/dashboard.html';
+export async function apiRequest(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+
+  const data = await response.json().catch(() => ({
+    error: "The server returned an invalid response",
+  }));
+
+  if (!response.ok) {
+    throw new Error(data.error || "Request failed");
+  }
+
+  return data;
+}
+
+export function getSession() {
+  try {
+    const value = sessionStorage.getItem(SESSION_KEY);
+    return value ? JSON.parse(value) : null;
+  } catch {
+    sessionStorage.removeItem(SESSION_KEY);
+    return null;
   }
 }
 
-// Fungsi register
-async function register(email, password) {
-  const { error } = await supabase.auth.signUp({ email, password });
-  if (error) {
-    alert('Registrasi gagal: ' + error.message);
-  } else {
-    alert('Registrasi berhasil! Silakan cek email verifikasi.');
-  }
+export function saveSession(session) {
+  sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
 
-// Fungsi logout
-async function logout() {
-  await supabase.auth.signOut();
-  window.location.href = '/login.html';
+export function clearSession() {
+  sessionStorage.removeItem(SESSION_KEY);
+}
+
+export async function register(username, email, password) {
+  return apiRequest("/api/register", {
+    method: "POST",
+    body: JSON.stringify({ username, email, password }),
+  });
+}
+
+export async function login(email, password) {
+  const data = await apiRequest("/api/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+
+  saveSession({
+    accessToken: data.accessToken,
+    refreshToken: data.refreshToken,
+    user: data.user,
+  });
+
+  return data;
 }

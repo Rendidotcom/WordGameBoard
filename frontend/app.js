@@ -1,4 +1,6 @@
 import { getProfile, logout } from "./auth.js";
+import { createMultiplayerController } from "./multiplayer-ui.js";
+import { createRewardsController, playCelebrationChime } from "./rewards-ui.js";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -73,15 +75,91 @@ const elements = {
   moveCount: document.getElementById("move-count"),
   turnBadge: document.getElementById("turn-badge"),
   languageOptions: document.getElementById("language-options"),
+  userEmblemInline: document.getElementById("user-emblem-inline"),
+  navLinks: document.querySelectorAll(".nav-link"),
+  views: {
+    solo: document.getElementById("view-solo"),
+    multiplayer: document.getElementById("view-multiplayer"),
+    dashboard: document.getElementById("view-dashboard"),
+    rewards: document.getElementById("view-rewards"),
+  },
 };
 
 let profile;
+let latestMoves = [];
 let rack = [];
 let tileBag = [];
 let selectedRackIndex = null;
 let boardTiles = new Map();
 let moveNumber = 1;
 let selectedLanguage = getSavedLanguage();
+let activeView = "solo";
+
+const rewardsController = createRewardsController({
+  onStatus: showStatus,
+  onProfileRefresh: refreshAccountAndViews,
+  onNavigateShop: () => switchView("rewards"),
+});
+
+const multiplayerController = createMultiplayerController({
+  getProfile: () => profile,
+  onStatus: showStatus,
+  onWalletUpdated: () => {
+    refreshAccountAndViews();
+  },
+});
+
+function switchView(viewName) {
+  if (!elements.views[viewName]) return;
+  activeView = viewName;
+  Object.entries(elements.views).forEach(([key, section]) => {
+    if (section) section.hidden = key !== viewName;
+  });
+  elements.navLinks.forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === viewName);
+  });
+  showStatus("");
+  if (viewName === "multiplayer") {
+    multiplayerController.refreshOpenRooms();
+  } else if (viewName === "dashboard") {
+    rewardsController.renderDashboard(profile, latestMoves);
+  } else if (viewName === "rewards") {
+    rewardsController.renderShop(profile);
+  }
+}
+
+function updateHeaderAccount() {
+  if (!profile) return;
+  elements.username.textContent = profile.username;
+  const available = profile.availablePoints ?? profile.points ?? 0;
+  elements.points.textContent = available.toString();
+
+  if (elements.userEmblemInline) {
+    const equipped = rewardsController.getCatalogItem(profile.equippedEmblem);
+    if (equipped) {
+      elements.userEmblemInline.hidden = false;
+      elements.userEmblemInline.textContent = equipped.symbol || "★";
+      elements.userEmblemInline.style.background = equipped.accent || "#2948b8";
+      elements.userEmblemInline.title = equipped.title;
+    } else {
+      elements.userEmblemInline.hidden = true;
+    }
+  }
+}
+
+async function refreshAccountAndViews() {
+  try {
+    const data = await getProfile();
+    profile = data.user;
+    latestMoves = data.moves ?? [];
+    updateHeaderAccount();
+    renderHistory(latestMoves);
+    rewardsController.renderDashboard(profile, latestMoves);
+    rewardsController.renderShop(profile);
+  } catch {
+    // Keep existing view if refresh fails transiently
+  }
+}
 
 function getSavedLanguage() {
   try {
@@ -434,9 +512,18 @@ async function submitWord() {
 
     const profileData = await getProfile();
     profile = profileData.user;
-    elements.points.textContent = profile.points.toString();
-    renderHistory(profileData.moves);
+    latestMoves = profileData.moves ?? [];
+    updateHeaderAccount();
+    renderHistory(latestMoves);
+    rewardsController.renderDashboard(profile, latestMoves);
+    rewardsController.renderShop(profile);
     renderAll();
+
+    const hasSoundUnlock = (profile.unlockedRewards ?? []).some(
+      (r) => r.rewardId === "fun-sound-fanfare",
+    );
+    playCelebrationChime(hasSoundUnlock);
+
     showStatus(
       `${candidate.word.toUpperCase()} (${LANGUAGE_CONFIGS[selectedLanguage].label}) diterima! +${data.addedPoints} poin`,
       false,
@@ -451,20 +538,37 @@ async function submitWord() {
 
 async function initialize() {
   try {
-    const data = await getProfile();
+    const [data] = await Promise.all([
+      getProfile(),
+      rewardsController.loadCatalog(),
+    ]);
     profile = data.user;
-    elements.username.textContent = profile.username;
-    elements.points.textContent = profile.points.toString();
+    latestMoves = data.moves ?? [];
+    updateHeaderAccount();
     elements.turnBadge.textContent = `Giliran ${moveNumber}`;
     renderLanguageSelector();
-    renderHistory(data.moves);
+    renderHistory(latestMoves);
+    rewardsController.renderDashboard(profile, latestMoves);
+    rewardsController.renderShop(profile);
     tileBag = buildTileBag(selectedLanguage);
     rack = drawTiles(RACK_SIZE);
     renderAll();
+
+    const roomParam = new URLSearchParams(window.location.search).get("room");
+    if (roomParam) {
+      switchView("multiplayer");
+      await multiplayerController.joinRoomByCode(roomParam);
+    }
   } catch {
     window.location.replace("login.html");
   }
 }
+
+elements.navLinks.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    if (btn.dataset.view) switchView(btn.dataset.view);
+  });
+});
 
 elements.clear.addEventListener("click", clearNewTiles);
 elements.shuffle.addEventListener("click", shuffleRack);

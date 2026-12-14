@@ -5,7 +5,9 @@ import express, {
 } from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+import http from "node:http";
 import { fileURLToPath } from "node:url";
+import { WebSocket, WebSocketServer } from "ws";
 
 dotenv.config({ path: fileURLToPath(new URL("../../.env", import.meta.url)) });
 dotenv.config({ path: fileURLToPath(new URL("../.env", import.meta.url)) });
@@ -51,6 +53,12 @@ app.get("/api/user", (req, res, next) =>
 app.post("/api/save-score", (req, res, next) =>
   runApi("../../api/save-score.js", req, res, next),
 );
+app.all("/api/rewards", (req, res, next) =>
+  runApi("../../api/rewards.js", req, res, next),
+);
+app.all("/api/rooms", (req, res, next) =>
+  runApi("../../api/rooms.js", req, res, next),
+);
 
 app.use((_req, res) => {
   res.status(404).json({ error: "Not found" });
@@ -68,6 +76,205 @@ app.use(
   },
 );
 
-app.listen(port, host, () => {
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: "/ws" });
+
+interface SocketMeta {
+  ws: WebSocket;
+  userId: string;
+  user: { id: string; email?: string; user_metadata?: Record<string, unknown> };
+  roomCode: string | null;
+}
+
+const roomSubscribers = new Map<string, Set<SocketMeta>>();
+
+async function broadcastRoom(roomCode: string, lastMove: unknown = null) {
+  const { getRoom, serializeRoomForUser } = await import("../../api/_lib/rooms.js");
+  const room = getRoom(roomCode);
+  if (!room) return;
+  const subs = roomSubscribers.get(room.code);
+  if (!subs) return;
+
+  for (const client of subs) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(
+        JSON.stringify({
+          type: "room:state",
+          room: serializeRoomForUser(room, client.userId),
+          lastMove,
+        }),
+      );
+    }
+  }
+}
+
+app.locals.broadcastRoom = broadcastRoom;
+
+wss.on("connection", async (ws, req) => {
+  try {
+    const { getRequestUser } = await import("../../api/_lib/auth.js");
+    const authenticated = await getRequestUser(req, null);
+    if (!authenticated?.user) {
+      ws.send(JSON.stringify({ type: "error", error: "Authentication required" }));
+      ws.close(4401, "Unauthorized");
+      return;
+    }
+
+    const meta: SocketMeta = {
+      ws,
+      userId: authenticated.user.id,
+      user: authenticated.user,
+      roomCode: null,
+    };
+
+    const url = new URL(req.url ?? "/ws", `http://${req.headers.host || "localhost"}`);
+    const initialRoom = url.searchParams.get("room");
+
+    const subscribeToRoom = async (code: string) => {
+      const {
+        getRoom,
+        joinRoom,
+        serializeRoomForUser,
+        setPlayerConnected,
+      } = await import("../../api/_lib/rooms.js");
+
+      if (meta.roomCode && roomSubscribers.has(meta.roomCode)) {
+        roomSubscribers.get(meta.roomCode)!.delete(meta);
+        setPlayerConnected(meta.roomCode, meta.userId, false);
+        await broadcastRoom(meta.roomCode);
+      }
+
+      const normalizedCode = code.trim().toUpperCase();
+      const existingRoom = getRoom(normalizedCode);
+      if (!existingRoom) {
+        ws.send(JSON.stringify({ type: "error", error: "Ruang permainan tidak ditemukan" }));
+        return;
+      }
+
+      const joined = joinRoom(normalizedCode, meta.user);
+      if (!joined.ok) {
+        ws.send(JSON.stringify({ type: "error", error: joined.error }));
+        return;
+      }
+
+      meta.roomCode = normalizedCode;
+      if (!roomSubscribers.has(normalizedCode)) {
+        roomSubscribers.set(normalizedCode, new Set());
+      }
+      roomSubscribers.get(normalizedCode)!.add(meta);
+      setPlayerConnected(normalizedCode, meta.userId, true);
+
+      ws.send(
+        JSON.stringify({
+          type: "room:state",
+          room: serializeRoomForUser(joined.room, meta.userId),
+        }),
+      );
+      await broadcastRoom(normalizedCode);
+    };
+
+    if (initialRoom) {
+      await subscribeToRoom(initialRoom);
+    }
+
+    ws.on("message", async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (!msg || typeof msg.type !== "string") return;
+
+        if (msg.type === "room:join" && typeof msg.code === "string") {
+          await subscribeToRoom(msg.code);
+          return;
+        }
+
+        if (!meta.roomCode) {
+          ws.send(JSON.stringify({ type: "error", error: "Belum bergabung ke ruang" }));
+          return;
+        }
+
+        const {
+          finishRoomEarly,
+          passRoomTurn,
+          startRoom,
+          submitRoomMove,
+          swapRoomTiles,
+        } = await import("../../api/_lib/rooms.js");
+
+        if (msg.type === "room:start") {
+          const result = startRoom(meta.roomCode, meta.userId);
+          if (!result.ok) {
+            ws.send(JSON.stringify({ type: "error", error: result.error }));
+            return;
+          }
+          await broadcastRoom(meta.roomCode);
+          return;
+        }
+
+        if (msg.type === "word:submit") {
+          const result = await submitRoomMove(meta.roomCode, meta.user, msg.placements);
+          if (!result.ok) {
+            ws.send(JSON.stringify({ type: "error", error: result.error }));
+            return;
+          }
+          ws.send(
+            JSON.stringify({
+              type: "wallet:updated",
+              wallet: result.personalWallet,
+              move: result.move,
+            }),
+          );
+          await broadcastRoom(meta.roomCode, result.move);
+          return;
+        }
+
+        if (msg.type === "turn:pass") {
+          const result = passRoomTurn(meta.roomCode, meta.userId);
+          if (!result.ok) {
+            ws.send(JSON.stringify({ type: "error", error: result.error }));
+            return;
+          }
+          await broadcastRoom(meta.roomCode);
+          return;
+        }
+
+        if (msg.type === "tiles:swap") {
+          const result = swapRoomTiles(meta.roomCode, meta.userId);
+          if (!result.ok) {
+            ws.send(JSON.stringify({ type: "error", error: result.error }));
+            return;
+          }
+          await broadcastRoom(meta.roomCode);
+          return;
+        }
+
+        if (msg.type === "game:finish") {
+          const result = finishRoomEarly(meta.roomCode, meta.userId);
+          if (!result.ok) {
+            ws.send(JSON.stringify({ type: "error", error: result.error }));
+            return;
+          }
+          await broadcastRoom(meta.roomCode);
+        }
+      } catch (error) {
+        console.error("WebSocket message error", error);
+        ws.send(JSON.stringify({ type: "error", error: "Pesan tidak valid" }));
+      }
+    });
+
+    ws.on("close", async () => {
+      if (meta.roomCode && roomSubscribers.has(meta.roomCode)) {
+        roomSubscribers.get(meta.roomCode)!.delete(meta);
+        const { setPlayerConnected } = await import("../../api/_lib/rooms.js");
+        setPlayerConnected(meta.roomCode, meta.userId, false);
+        await broadcastRoom(meta.roomCode);
+      }
+    });
+  } catch (error) {
+    console.error("WebSocket connection error", error);
+    ws.close(1011, "Server error");
+  }
+});
+
+server.listen(port, host, () => {
   console.log(`Server running at http://${host}:${port}`);
 });

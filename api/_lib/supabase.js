@@ -406,6 +406,25 @@ export function getAuthenticatedClient(accessToken) {
   });
 }
 
+const accountExtras = new Map();
+
+function getOrCreateExtras(userId) {
+  let extras = accountExtras.get(userId);
+  if (!extras) {
+    extras = {
+      bonusPoints: 0,
+      spentPoints: 0,
+      unlockedRewards: [],
+      equippedEmblem: null,
+      matchesPlayed: 0,
+      multiplayerWins: 0,
+      recentMoves: [],
+    };
+    accountExtras.set(userId, extras);
+  }
+  return extras;
+}
+
 export function getOrCreateFallbackProfile(user) {
   let profile = mockStore.profiles.get(user.id);
   if (!profile) {
@@ -428,31 +447,135 @@ export function getOrCreateFallbackProfile(user) {
 }
 
 export function getFallbackMoves(userId, limit = 20) {
-  return mockStore.moves
-    .filter((move) => move.user_id === userId)
+  const extras = getOrCreateExtras(userId);
+  const combined = [...mockStore.moves, ...extras.recentMoves]
+    .filter((move) => move.user_id === userId);
+  const seen = new Set();
+  return combined
+    .filter((move) => {
+      if (seen.has(move.id)) return false;
+      seen.add(move.id);
+      return true;
+    })
     .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
     .slice(0, limit)
     .map((move) => ({ ...move }));
 }
 
-export function recordFallbackMove(user, word, language = "en") {
+export function recordFallbackMove(user, word, language = "en", customPoints = null, mode = "solo", roomCode = null) {
   const profile = mockStore.profiles.get(user.id) ?? getOrCreateFallbackProfile(user);
   const normalized = normalizeWord(word);
-  const addedPoints = calculateScrabblePoints(normalized);
+  const addedPoints = typeof customPoints === "number" && customPoints > 0
+    ? customPoints
+    : calculateScrabblePoints(normalized);
   profile.points += addedPoints;
   mockStore.profiles.set(user.id, profile);
-  mockStore.moves.push({
+  const move = {
     id: crypto.randomUUID(),
     user_id: user.id,
     word: normalized,
     points: addedPoints,
     language,
+    mode,
+    room_code: roomCode,
     created_at: new Date().toISOString(),
-  });
+  };
+  mockStore.moves.push(move);
   return {
     word: normalized,
     points: addedPoints,
     total_points: profile.points,
     language,
+    mode,
   };
+}
+
+export function getPlayerWallet(user, basePoints = null) {
+  const profile = getOrCreateFallbackProfile(user);
+  const extras = getOrCreateExtras(user.id);
+  const totalPoints = (typeof basePoints === "number" ? basePoints : profile.points) + extras.bonusPoints;
+  const availablePoints = Math.max(0, totalPoints - extras.spentPoints);
+  return {
+    totalPoints,
+    spentPoints: extras.spentPoints,
+    availablePoints,
+    unlockedRewards: [...extras.unlockedRewards],
+    equippedEmblem: extras.equippedEmblem,
+    matchesPlayed: extras.matchesPlayed,
+    multiplayerWins: extras.multiplayerWins,
+  };
+}
+
+export function creditMultiplayerPoints(user, { word, points, language = "id", roomCode = null }) {
+  const normalized = normalizeWord(word);
+  const addedPoints = Math.max(1, Math.round(points));
+  const profile = mockStore.profiles.get(user.id) ?? getOrCreateFallbackProfile(user);
+  const extras = getOrCreateExtras(user.id);
+  const config = getConfiguration();
+
+  if (!config || supabaseUnavailable) {
+    profile.points += addedPoints;
+    mockStore.profiles.set(user.id, profile);
+  } else {
+    extras.bonusPoints += addedPoints;
+  }
+
+  const move = {
+    id: crypto.randomUUID(),
+    user_id: user.id,
+    word: normalized,
+    points: addedPoints,
+    language,
+    mode: "multiplayer",
+    room_code: roomCode,
+    created_at: new Date().toISOString(),
+  };
+  extras.recentMoves.push(move);
+  return {
+    move,
+    wallet: getPlayerWallet(user, (!config || supabaseUnavailable) ? profile.points : null),
+  };
+}
+
+export function redeemPlayerReward(user, reward, basePoints = null) {
+  const extras = getOrCreateExtras(user.id);
+  if (extras.unlockedRewards.some((entry) => entry.rewardId === reward.id)) {
+    return { ok: false, error: "Hadiah ini sudah dimiliki" };
+  }
+  const wallet = getPlayerWallet(user, basePoints);
+  if (wallet.availablePoints < reward.cost) {
+    return {
+      ok: false,
+      error: `Poin belum cukup. Butuh ${reward.cost} poin, tersisa ${wallet.availablePoints} poin.`,
+    };
+  }
+  extras.spentPoints += reward.cost;
+  extras.unlockedRewards.push({
+    rewardId: reward.id,
+    unlockedAt: new Date().toISOString(),
+  });
+  if (reward.category === "emblem" && !extras.equippedEmblem) {
+    extras.equippedEmblem = reward.id;
+  }
+  return { ok: true, wallet: getPlayerWallet(user, basePoints) };
+}
+
+export function equipPlayerEmblem(user, rewardId) {
+  const extras = getOrCreateExtras(user.id);
+  if (rewardId === null) {
+    extras.equippedEmblem = null;
+    return { ok: true, equippedEmblem: null };
+  }
+  const owned = extras.unlockedRewards.some((entry) => entry.rewardId === rewardId);
+  if (!owned) {
+    return { ok: false, error: "Emblem belum ditukarkan" };
+  }
+  extras.equippedEmblem = rewardId;
+  return { ok: true, equippedEmblem: rewardId };
+}
+
+export function recordMatchCompletion(userId, won = false) {
+  const extras = getOrCreateExtras(userId);
+  extras.matchesPlayed += 1;
+  if (won) extras.multiplayerWins += 1;
 }

@@ -3,24 +3,33 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Main WordGameBoard, susun kata, dan kumpulkan poin Scrabble.">
+  <meta name="description" content="Main WordGameBoard solo atau multiplayer 2-4 pemain, kumpulkan poin, dan tukarkan dengan emblem, poster, serta bintang belajar.">
   <title>WordGameBoard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body class="game-page">
   <header class="app-header">
     <a class="brand" href="index.html" aria-label="WordGameBoard">
       <span class="brand-mark">W</span>
-      <span>WordGameBoard</span>
+      <span class="brand-name">WordGameBoard</span>
     </a>
-    <div class="account">
-      <div>
-        <span class="eyebrow">Pemain</span>
-        <strong id="user-name">Memuat...</strong>
-      </div>
-      <div class="score-pill">
-        <span>Poin</span>
-        <strong id="user-points">0</strong>
+
+    <nav class="primary-nav" aria-label="Menu utama">
+      <button type="button" class="nav-link active" data-view="solo">Main Solo</button>
+      <button type="button" class="nav-link" data-view="multiplayer">Multiplayer</button>
+      <button type="button" class="nav-link" data-view="dashboard">Dashboard</button>
+      <button type="button" class="nav-link" data-view="rewards">Tukar Poin</button>
+    </nav>
+
+    <div class="account-zone">
+      <div class="account-summary">
+        <span id="user-emblem-inline" class="account-emblem" hidden></span>
+        <strong id="user-name" class="account-name">Memuat...</strong>
+        <span class="account-sep" aria-hidden="true">·</span>
+        <span class="account-points"><strong id="user-points" class="tabular-nums">0</strong> poin</span>
       </div>
       <button id="logout" class="icon-button" type="button" title="Keluar" aria-label="Keluar">
         Keluar
@@ -28,70 +37,321 @@
     </div>
   </header>
 
-  <main class="game-layout">
-    <section class="board-card" aria-labelledby="board-title">
-      <div class="section-heading">
-        <div>
-          <span class="eyebrow">Papan permainan</span>
-          <h1 id="board-title">Susun kata terbaikmu</h1>
-        </div>
-        <span id="turn-badge" class="turn-badge">Giliran 1</span>
+  <main class="page-shell">
+    <!-- VIEW 1: SOLO GAME -->
+    <section id="view-solo" class="view-section active">
+      <div class="game-layout">
+        <section class="board-card" aria-labelledby="board-title">
+          <div class="section-heading">
+            <div>
+              <span class="eyebrow">Mode Solo</span>
+              <h1 id="board-title">Susun kata terbaikmu</h1>
+            </div>
+            <span id="turn-badge" class="turn-meta tabular-nums">Giliran 1</span>
+          </div>
+
+          <div class="language-bar" role="group" aria-label="Pilihan bahasa kosa kata">
+            <span class="language-label">Kosa kata:</span>
+            <div class="language-options" id="language-options">
+              <button type="button" class="lang-button" data-lang="id">Indonesia</button>
+              <button type="button" class="lang-button" data-lang="en">Inggris</button>
+              <button type="button" class="lang-button" data-lang="su">Sunda</button>
+            </div>
+          </div>
+
+          <p class="instructions">
+            Pilih tile dari rak, lalu pilih kotak papan. Kata pertama melewati kotak bintang tengah.
+            Setiap kata yang diterima langsung menambah saldo poin pribadimu.
+          </p>
+
+          <div id="board" class="board" role="grid" aria-label="Papan Scrabble 15 x 15"></div>
+        </section>
+
+        <aside class="game-sidebar">
+          <section class="panel rack-panel" aria-labelledby="rack-title">
+            <div class="section-heading compact">
+              <div>
+                <span class="eyebrow">Rak tile</span>
+                <h2 id="rack-title">Hurufmu</h2>
+              </div>
+              <button id="shuffle-rack" class="text-button" type="button">Acak</button>
+            </div>
+            <div id="rack" class="rack" aria-label="Rak huruf"></div>
+            <div class="word-preview">
+              <span>Kata saat ini</span>
+              <strong id="word-preview">-</strong>
+              <span id="word-points" class="preview-points tabular-nums">0 poin</span>
+            </div>
+            <div class="action-row">
+              <button id="clear-tiles" class="secondary-button" type="button">Batal</button>
+              <button id="submit-word" class="primary-button" type="button" disabled>Kirim kata</button>
+            </div>
+          </section>
+
+          <section class="panel history-panel" aria-labelledby="history-title">
+            <div class="section-heading compact">
+              <div>
+                <span class="eyebrow">Catatan akun</span>
+                <h2 id="history-title">Kata terakhir</h2>
+              </div>
+              <span id="move-count" class="muted-meta tabular-nums">0 kata</span>
+            </div>
+            <ul id="word-list" class="word-list">
+              <li class="empty-state">Belum ada kata. Mulai permainan!</li>
+            </ul>
+          </section>
+        </aside>
       </div>
-
-      <div class="language-bar" role="group" aria-label="Pilihan bahasa kosa kata">
-        <span class="language-label">Kosa kata:</span>
-        <div class="language-options" id="language-options">
-          <button type="button" class="lang-button" data-lang="id">Indonesia</button>
-          <button type="button" class="lang-button" data-lang="en">Inggris</button>
-          <button type="button" class="lang-button" data-lang="su">Sunda</button>
-        </div>
-      </div>
-
-      <p class="instructions">
-        Pilih tile dari rak, lalu pilih kotak papan. Kata pertama harus melewati kotak tengah.
-        Kata berikutnya harus terhubung dengan tile yang sudah ada.
-      </p>
-
-      <div id="board" class="board" role="grid" aria-label="Papan Scrabble 15 x 15"></div>
     </section>
 
-    <aside class="game-sidebar">
-      <section class="panel rack-panel" aria-labelledby="rack-title">
-        <div class="section-heading compact">
-          <div>
-            <span class="eyebrow">Rak tile</span>
-            <h2 id="rack-title">Hurufmu</h2>
-          </div>
-          <button id="shuffle-rack" class="text-button" type="button">Acak</button>
-        </div>
-        <div id="rack" class="rack" aria-label="Rak huruf"></div>
-        <div class="word-preview">
-          <span>Kata saat ini</span>
-          <strong id="word-preview">-</strong>
-          <span id="word-points" class="preview-points">0 poin</span>
-        </div>
-        <div class="action-row">
-          <button id="clear-tiles" class="secondary-button" type="button">Batal</button>
-          <button id="submit-word" class="primary-button" type="button" disabled>Kirim kata</button>
-        </div>
-      </section>
+    <!-- VIEW 2: MULTIPLAYER (2-4 PLAYERS) -->
+    <section id="view-multiplayer" class="view-section" hidden>
+      <div id="mp-lobby-view" class="mp-lobby-grid">
+        <section class="panel mp-card">
+          <span class="eyebrow">Main Bersama</span>
+          <h1>Buat Ruang Multiplayer</h1>
+          <p class="muted-copy">
+            Ajak teman bermain bersama dalam satu papan langsung untuk 2, 3, atau 4 pemain.
+            Semua poin yang didapat di ruang multiplayer tetap terakumulasi ke akun pribadimu.
+          </p>
 
-      <section class="panel history-panel" aria-labelledby="history-title">
-        <div class="section-heading compact">
-          <div>
-            <span class="eyebrow">Catatan akun</span>
-            <h2 id="history-title">Kata terakhir</h2>
+          <form id="mp-create-form" class="mp-form">
+            <div class="field-group">
+              <span class="field-label">Jumlah Pemain</span>
+              <div class="segmented-row" id="mp-player-count">
+                <button type="button" class="seg-btn active" data-count="2">2 Pemain</button>
+                <button type="button" class="seg-btn" data-count="3">3 Pemain</button>
+                <button type="button" class="seg-btn" data-count="4">4 Pemain</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <span class="field-label">Kosa Kata Kamus</span>
+              <div class="segmented-row" id="mp-language-select">
+                <button type="button" class="seg-btn active" data-lang="id">Indonesia</button>
+                <button type="button" class="seg-btn" data-lang="en">Inggris</button>
+                <button type="button" class="seg-btn" data-lang="su">Sunda</button>
+              </div>
+            </div>
+
+            <button type="submit" id="mp-create-btn" class="primary-button full-width">Buat Ruang & Undang Teman</button>
+          </form>
+        </section>
+
+        <section class="panel mp-card">
+          <span class="eyebrow">Gabung Permainan</span>
+          <h2>Masuk dengan Kode Ruang</h2>
+          <p class="muted-copy">Masukkan kode 6 huruf yang dibagikan temanmu atau pilih ruang yang sedang menunggu pemain.</p>
+
+          <form id="mp-join-form" class="join-inline-form">
+            <input id="mp-join-code" type="text" maxlength="8" placeholder="Contoh: A7K2M9" autocomplete="off" required>
+            <button type="submit" class="primary-button">Gabung</button>
+          </form>
+
+          <div class="section-divider"></div>
+          <div class="section-heading compact">
+            <h3>Ruang Terbuka</h3>
+            <button type="button" id="mp-refresh-rooms" class="text-button">Segarkan</button>
           </div>
-          <span id="move-count" class="count-badge">0 kata</span>
+          <ul id="mp-open-rooms" class="open-rooms-list">
+            <li class="empty-state">Belum ada ruang terbuka. Buat ruang baru untuk mulai!</li>
+          </ul>
+        </section>
+      </div>
+
+      <div id="mp-room-view" class="mp-room-layout" hidden>
+        <section class="board-card">
+          <div class="section-heading">
+            <div>
+              <span class="eyebrow" id="mp-room-meta">Multiplayer · Indonesia</span>
+              <h1 id="mp-room-title">Ruang <span id="mp-room-code-display" class="mono-code">------</span></h1>
+            </div>
+            <div class="room-header-actions">
+              <button type="button" id="mp-copy-invite" class="secondary-button">Salin Link Undangan</button>
+              <button type="button" id="mp-leave-room" class="secondary-button">Keluar Ruang</button>
+            </div>
+          </div>
+
+          <div id="mp-waiting-banner" class="waiting-banner" hidden>
+            <div>
+              <strong>Menunggu pemain bergabung</strong>
+              <p id="mp-waiting-text">Bagikan kode ruang atau link undangan ke teman (2–4 pemain).</p>
+            </div>
+            <button type="button" id="mp-start-game" class="primary-button" disabled>Mulai Permainan</button>
+          </div>
+
+          <div id="mp-finished-banner" class="waiting-banner finished" hidden>
+            <div>
+              <strong id="mp-winner-title">Permainan Selesai</strong>
+              <p id="mp-winner-subtitle">Semua poin kata telah masuk ke akun pribadimu.</p>
+            </div>
+            <button type="button" id="mp-rematch-btn" class="primary-button" hidden>Main Lagi</button>
+          </div>
+
+          <div id="mp-board" class="board" role="grid" aria-label="Papan Multiplayer 15 x 15"></div>
+        </section>
+
+        <aside class="game-sidebar">
+          <section class="panel">
+            <div class="section-heading compact">
+              <div>
+                <span class="eyebrow">Pemain di ruang</span>
+                <h2 id="mp-turn-label">Menunggu</h2>
+              </div>
+              <span id="mp-bag-count" class="muted-meta tabular-nums">100 tile</span>
+            </div>
+            <ul id="mp-players-list" class="mp-players-list"></ul>
+          </section>
+
+          <section class="panel rack-panel">
+            <div class="section-heading compact">
+              <div>
+                <span class="eyebrow">Rak pribadimu</span>
+                <h2>Hurufmu</h2>
+              </div>
+              <button id="mp-shuffle-rack" class="text-button" type="button">Acak</button>
+            </div>
+            <div id="mp-rack" class="rack"></div>
+            <div class="word-preview">
+              <span>Kata saat ini</span>
+              <strong id="mp-word-preview">-</strong>
+              <span id="mp-word-points" class="preview-points tabular-nums">0 poin</span>
+            </div>
+            <div class="mp-action-grid">
+              <button id="mp-clear-tiles" class="secondary-button" type="button">Batal</button>
+              <button id="mp-submit-word" class="primary-button" type="button" disabled>Kirim Kata</button>
+              <button id="mp-pass-turn" class="secondary-button" type="button">Lewati</button>
+              <button id="mp-swap-tiles" class="secondary-button" type="button">Tukar Tile</button>
+            </div>
+            <button id="mp-end-early" class="text-button danger-link" type="button" hidden>Akhiri Pertandingan</button>
+          </section>
+
+          <section class="panel">
+            <div class="section-heading compact">
+              <div>
+                <span class="eyebrow">Riwayat ruang</span>
+                <h2>Langkah Terbaru</h2>
+              </div>
+            </div>
+            <ul id="mp-move-log" class="word-list">
+              <li class="empty-state">Belum ada kata dimainkan.</li>
+            </ul>
+          </section>
+        </aside>
+      </div>
+    </section>
+
+    <!-- VIEW 3: PERSONAL DASHBOARD -->
+    <section id="view-dashboard" class="view-section" hidden>
+      <div class="dashboard-shell">
+        <div class="dashboard-hero panel">
+          <div>
+            <span class="eyebrow">Dashboard Pribadi</span>
+            <h1 id="dash-greeting">Catatan Belajar & Bermain</h1>
+            <p class="muted-copy" id="dash-subtitle">Pantau akumulasi poin, riwayat kata di semua bahasa, serta koleksi hadiahmu.</p>
+          </div>
+          <div id="dash-emblem-slot" class="dash-emblem-box"></div>
         </div>
-        <ul id="word-list" class="word-list">
-          <li class="empty-state">Belum ada kata. Mulai permainan!</li>
-        </ul>
-      </section>
-    </aside>
+
+        <div class="kpi-strip">
+          <div class="kpi-tile panel">
+            <span class="kpi-label">Saldo Poin Tersedia</span>
+            <strong id="kpi-available" class="kpi-value tabular-nums">0</strong>
+            <span class="kpi-note">Siap ditukar di Tukar Poin</span>
+          </div>
+          <div class="kpi-tile panel">
+            <span class="kpi-label">Total Poin Terkumpul</span>
+            <strong id="kpi-total" class="kpi-value tabular-nums">0</strong>
+            <span class="kpi-note">Akumulasi Solo & Multiplayer</span>
+          </div>
+          <div class="kpi-tile panel">
+            <span class="kpi-label">Kata Tersusun</span>
+            <strong id="kpi-words" class="kpi-value tabular-nums">0</strong>
+            <span class="kpi-note" id="kpi-lang-breakdown">ID 0 · EN 0 · SU 0</span>
+          </div>
+          <div class="kpi-tile panel">
+            <span class="kpi-label">Koleksi & Pertandingan</span>
+            <strong id="kpi-rewards" class="kpi-value tabular-nums">0</strong>
+            <span class="kpi-note" id="kpi-mp-stats">0 main · 0 menang</span>
+          </div>
+        </div>
+
+        <div class="dashboard-grid">
+          <section class="panel">
+            <div class="section-heading compact">
+              <div>
+                <span class="eyebrow">Koleksi Saya</span>
+                <h2>Emblem, Poster, Bintang & Hiburan</h2>
+              </div>
+              <button type="button" class="text-button" id="dash-goto-shop">Tukar lagi</button>
+            </div>
+            <div id="dash-collection" class="collection-grid">
+              <p class="empty-state">Belum ada hadiah ditukarkan. Kumpulkan poin dan tukar di menu Tukar Poin!</p>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="section-heading compact">
+              <div>
+                <span class="eyebrow">Catatan Bermain</span>
+                <h2>Riwayat Kata & Poin</h2>
+              </div>
+              <span id="dash-history-count" class="muted-meta tabular-nums">0 catatan</span>
+            </div>
+            <ul id="dash-history-list" class="word-list tall">
+              <li class="empty-state">Belum ada catatan bermain.</li>
+            </ul>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: REWARDS SHOP -->
+    <section id="view-rewards" class="view-section" hidden>
+      <div class="dashboard-shell">
+        <div class="rewards-header panel">
+          <div>
+            <span class="eyebrow">Belajar Sambil Bermain</span>
+            <h1>Tukar Poin dengan Hadiah Edukasi</h1>
+            <p class="muted-copy">
+              Gunakan poin yang kamu kumpulkan dari permainan Bahasa Indonesia, Inggris, dan Sunda untuk membuka emblem, poster belajar, tanda bintang, dan hiburan interaktif.
+            </p>
+          </div>
+          <div class="wallet-callout">
+            <span class="kpi-label">Saldo Poinmu</span>
+            <strong id="shop-available-points" class="kpi-value tabular-nums">0</strong>
+            <span class="kpi-note tabular-nums" id="shop-spent-points">0 poin sudah ditukar</span>
+          </div>
+        </div>
+
+        <div class="shop-filter-bar" id="shop-filter-bar" role="group" aria-label="Filter kategori hadiah">
+          <button type="button" class="lang-button active" data-category="all">Semua</button>
+          <button type="button" class="lang-button" data-category="emblem">Emblem</button>
+          <button type="button" class="lang-button" data-category="poster">Poster Belajar</button>
+          <button type="button" class="lang-button" data-category="star">Tanda Bintang</button>
+          <button type="button" class="lang-button" data-category="entertainment">Hiburan</button>
+        </div>
+
+        <div id="shop-grid" class="rewards-grid"></div>
+      </div>
+    </section>
 
     <p id="status" class="status" role="status" aria-live="polite"></p>
   </main>
+
+  <!-- INTERACTIVE REWARD / POSTER / QUIZ VIEWER MODAL -->
+  <dialog id="reward-modal" class="reward-modal">
+    <div class="reward-modal-inner">
+      <div class="section-heading compact">
+        <div>
+          <span class="eyebrow" id="modal-category">Koleksi</span>
+          <h2 id="modal-title">Detail Koleksi</h2>
+        </div>
+        <button type="button" id="modal-close" class="icon-button">Tutup</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </dialog>
 
   <script type="module" src="./app.js"></script>
 </body>

@@ -87,7 +87,7 @@ export async function getRequestUser(req, res) {
       refresh_token: refreshToken,
     });
     if (!refreshed.error && refreshed.data.session) {
-      setSessionCookies(req, res, refreshed.data.session);
+      if (res) setSessionCookies(req, res, refreshed.data.session);
       user = refreshed.data.user;
       error = null;
       accessToken = refreshed.data.session.access_token;

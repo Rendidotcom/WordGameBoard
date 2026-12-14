@@ -3,6 +3,7 @@ import { requireMethod, sendJson } from "./_lib/http.js";
 import {
   getFallbackMoves,
   getOrCreateFallbackProfile,
+  getPlayerWallet,
 } from "./_lib/supabase.js";
 
 export default async function handler(req, res) {
@@ -27,7 +28,7 @@ export default async function handler(req, res) {
           .select("id, word, points, created_at")
           .eq("user_id", authenticated.user.id)
           .order("created_at", { ascending: false })
-          .limit(20),
+          .limit(30),
       ]);
 
     if (profileError) {
@@ -38,16 +39,33 @@ export default async function handler(req, res) {
     }
 
     const profile = profileRow ?? getOrCreateFallbackProfile(authenticated.user);
-    const moves = !movesError && Array.isArray(moveRows)
-      ? moveRows
-      : getFallbackMoves(authenticated.user.id);
+    const basePoints = typeof profileRow?.points === "number" ? profileRow.points : null;
+    const wallet = getPlayerWallet(authenticated.user, basePoints);
+
+    const localMoves = getFallbackMoves(authenticated.user.id, 30);
+    const remoteMoves = !movesError && Array.isArray(moveRows) ? moveRows : [];
+    const mergedMap = new Map();
+    for (const move of [...remoteMoves, ...localMoves]) {
+      if (move?.id && !mergedMap.has(move.id)) {
+        mergedMap.set(move.id, move);
+      }
+    }
+    const moves = [...mergedMap.values()]
+      .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+      .slice(0, 30);
 
     return sendJson(res, 200, {
       user: {
         id: authenticated.user.id,
         email: authenticated.user.email,
         username: profile.username,
-        points: profile.points,
+        points: wallet.totalPoints,
+        availablePoints: wallet.availablePoints,
+        spentPoints: wallet.spentPoints,
+        equippedEmblem: wallet.equippedEmblem,
+        unlockedRewards: wallet.unlockedRewards,
+        matchesPlayed: wallet.matchesPlayed,
+        multiplayerWins: wallet.multiplayerWins,
       },
       moves,
     });

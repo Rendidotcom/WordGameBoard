@@ -1,0 +1,525 @@
+import crypto from "node:crypto";
+import { normalizeLanguage, validateWordInDictionary } from "./dictionaries.js";
+import { LETTER_VALUES } from "./game.js";
+import {
+  creditMultiplayerPoints,
+  getOrCreateFallbackProfile,
+  getPlayerWallet,
+  recordMatchCompletion,
+} from "./supabase.js";
+
+export const BOARD_SIZE = 15;
+export const CENTER_INDEX = Math.floor(BOARD_SIZE / 2) * BOARD_SIZE + Math.floor(BOARD_SIZE / 2);
+export const RACK_SIZE = 7;
+
+const PREMIUM_SQUARES = new Map([
+  ["0-0", "TW"], ["0-7", "TW"], ["0-14", "TW"],
+  ["7-0", "TW"], ["7-14", "TW"], ["14-0", "TW"],
+  ["14-7", "TW"], ["14-14", "TW"],
+  ["1-1", "DW"], ["2-2", "DW"], ["3-3", "DW"], ["4-4", "DW"],
+  ["10-10", "DW"], ["11-11", "DW"], ["12-12", "DW"], ["13-13", "DW"],
+  ["1-13", "DW"], ["2-12", "DW"], ["3-11", "DW"], ["4-10", "DW"],
+  ["10-4", "DW"], ["11-3", "DW"], ["12-2", "DW"], ["13-1", "DW"],
+  ["1-5", "TL"], ["1-9", "TL"], ["5-1", "TL"], ["5-5", "TL"],
+  ["5-9", "TL"], ["5-13", "TL"], ["9-1", "TL"], ["9-5", "TL"],
+  ["9-9", "TL"], ["9-13", "TL"], ["13-5", "TL"], ["13-9", "TL"],
+  ["0-3", "DL"], ["0-11", "DL"], ["2-6", "DL"], ["2-8", "DL"],
+  ["3-0", "DL"], ["3-7", "DL"], ["3-14", "DL"], ["6-2", "DL"],
+  ["6-6", "DL"], ["6-8", "DL"], ["6-12", "DL"], ["7-3", "DL"],
+  ["7-11", "DL"], ["8-2", "DL"], ["8-6", "DL"], ["8-8", "DL"],
+  ["8-12", "DL"], ["11-0", "DL"], ["11-7", "DL"], ["11-14", "DL"],
+  ["12-6", "DL"], ["12-8", "DL"], ["14-3", "DL"], ["14-11", "DL"],
+]);
+
+const BAG_DISTRIBUTIONS = {
+  id: {
+    A: 15, B: 4, C: 2, D: 4, E: 8, F: 1, G: 4, H: 3, I: 10, J: 2,
+    K: 6, L: 4, M: 5, N: 8, O: 5, P: 4, Q: 1, R: 6, S: 6, T: 6,
+    U: 8, V: 1, W: 2, X: 1, Y: 2, Z: 1,
+  },
+  en: {
+    A: 9, B: 2, C: 2, D: 4, E: 12, F: 2, G: 3, H: 2, I: 9, J: 1,
+    K: 1, L: 4, M: 2, N: 6, O: 8, P: 2, Q: 1, R: 6, S: 4, T: 6,
+    U: 4, V: 2, W: 2, X: 1, Y: 2, Z: 1,
+  },
+  su: {
+    A: 16, B: 4, C: 3, D: 4, E: 11, F: 1, G: 6, H: 4, I: 9, J: 2,
+    K: 6, L: 4, M: 4, N: 8, O: 5, P: 4, Q: 1, R: 6, S: 5, T: 5,
+    U: 10, V: 1, W: 3, X: 1, Y: 3, Z: 1,
+  },
+};
+
+const rooms = new Map();
+
+function generateRoomCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    let code = "";
+    for (let i = 0; i < 6; i += 1) {
+      code += alphabet[crypto.randomInt(0, alphabet.length)];
+    }
+    if (!rooms.has(code)) return code;
+  }
+  return crypto.randomUUID().slice(0, 6).toUpperCase();
+}
+
+function buildTileBag(language) {
+  const dist = BAG_DISTRIBUTIONS[language] ?? BAG_DISTRIBUTIONS.id;
+  const bag = [];
+  for (const [letter, count] of Object.entries(dist)) {
+    for (let i = 0; i < count; i += 1) {
+      bag.push({ letter, value: LETTER_VALUES[letter] });
+    }
+  }
+  for (let i = bag.length - 1; i > 0; i -= 1) {
+    const j = crypto.randomInt(0, i + 1);
+    [bag[i], bag[j]] = [bag[j], bag[i]];
+  }
+  return bag;
+}
+
+function drawTiles(bag, count) {
+  const drawn = [];
+  for (let i = 0; i < count && bag.length > 0; i += 1) {
+    drawn.push(bag.pop());
+  }
+  return drawn;
+}
+
+function getPlayerDisplay(user) {
+  const profile = getOrCreateFallbackProfile(user);
+  const wallet = getPlayerWallet(user);
+  return {
+    id: user.id,
+    email: user.email,
+    username: profile.username,
+    equippedEmblem: wallet.equippedEmblem,
+  };
+}
+
+export function createRoom(hostUser, { maxPlayers = 2, language = "id" } = {}) {
+  const clampedMax = [2, 3, 4].includes(Number(maxPlayers)) ? Number(maxPlayers) : 2;
+  const lang = normalizeLanguage(language);
+  const code = generateRoomCode();
+  const hostDisplay = getPlayerDisplay(hostUser);
+
+  const room = {
+    code,
+    hostId: hostUser.id,
+    maxPlayers: clampedMax,
+    language: lang,
+    status: "LOBBY",
+    board: new Map(),
+    tileBag: [],
+    players: [
+      {
+        id: hostDisplay.id,
+        email: hostDisplay.email,
+        username: hostDisplay.username,
+        equippedEmblem: hostDisplay.equippedEmblem,
+        score: 0,
+        rack: [],
+        connected: false,
+        wordsCount: 0,
+      },
+    ],
+    moves: [],
+    turnIndex: 0,
+    turnNumber: 1,
+    consecutivePasses: 0,
+    winnerIds: [],
+    createdAt: new Date().toISOString(),
+  };
+
+  rooms.set(code, room);
+  return room;
+}
+
+export function getRoom(code) {
+  if (typeof code !== "string") return null;
+  return rooms.get(code.trim().toUpperCase()) ?? null;
+}
+
+export function listOpenRooms(userId) {
+  const list = [];
+  for (const room of rooms.values()) {
+    const isMember = room.players.some((p) => p.id === userId);
+    if (room.status === "LOBBY" || (room.status === "PLAYING" && isMember)) {
+      list.push({
+        code: room.code,
+        language: room.language,
+        maxPlayers: room.maxPlayers,
+        playerCount: room.players.length,
+        status: room.status,
+        hostName: room.players[0]?.username ?? "Pemain",
+        isMember,
+      });
+    }
+  }
+  return list.slice(-12).reverse();
+}
+
+export function joinRoom(code, user) {
+  const room = getRoom(code);
+  if (!room) return { ok: false, status: 404, error: "Ruang permainan tidak ditemukan" };
+
+  const existing = room.players.find((p) => p.id === user.id);
+  if (existing) {
+    const display = getPlayerDisplay(user);
+    existing.username = display.username;
+    existing.equippedEmblem = display.equippedEmblem;
+    return { ok: true, room };
+  }
+
+  if (room.status !== "LOBBY") {
+    return { ok: false, status: 400, error: "Permainan di ruang ini sudah dimulai" };
+  }
+  if (room.players.length >= room.maxPlayers) {
+    return { ok: false, status: 400, error: "Ruang permainan sudah penuh" };
+  }
+
+  const display = getPlayerDisplay(user);
+  room.players.push({
+    id: display.id,
+    email: display.email,
+    username: display.username,
+    equippedEmblem: display.equippedEmblem,
+    score: 0,
+    rack: [],
+    connected: false,
+    wordsCount: 0,
+  });
+  return { ok: true, room };
+}
+
+export function setPlayerConnected(code, userId, connected) {
+  const room = getRoom(code);
+  if (!room) return null;
+  const player = room.players.find((p) => p.id === userId);
+  if (player) {
+    player.connected = connected;
+  }
+  return room;
+}
+
+export function startRoom(code, userId) {
+  const room = getRoom(code);
+  if (!room) return { ok: false, status: 404, error: "Ruang permainan tidak ditemukan" };
+  if (room.hostId !== userId) {
+    return { ok: false, status: 403, error: "Hanya pembuat ruang yang dapat memulai permainan" };
+  }
+  if (room.players.length < 2) {
+    return { ok: false, status: 400, error: "Minimal 2 pemain untuk memulai multiplayer" };
+  }
+  if (room.status === "PLAYING") {
+    return { ok: true, room };
+  }
+
+  room.board = new Map();
+  room.tileBag = buildTileBag(room.language);
+  room.moves = [];
+  room.turnIndex = 0;
+  room.turnNumber = 1;
+  room.consecutivePasses = 0;
+  room.winnerIds = [];
+  room.status = "PLAYING";
+
+  for (const player of room.players) {
+    player.score = 0;
+    player.wordsCount = 0;
+    player.rack = drawTiles(room.tileBag, RACK_SIZE);
+  }
+
+  return { ok: true, room };
+}
+
+function isAdjacentToBoard(board, index) {
+  const row = Math.floor(index / BOARD_SIZE);
+  const col = index % BOARD_SIZE;
+  return [
+    [row - 1, col],
+    [row + 1, col],
+    [row, col - 1],
+    [row, col + 1],
+  ].some(
+    ([r, c]) =>
+      r >= 0 && r < BOARD_SIZE && c >= 0 && c < BOARD_SIZE && board.has(r * BOARD_SIZE + c),
+  );
+}
+
+function finalizeRoom(room) {
+  room.status = "FINISHED";
+  const topScore = Math.max(...room.players.map((p) => p.score));
+  room.winnerIds = room.players.filter((p) => p.score === topScore).map((p) => p.id);
+  for (const player of room.players) {
+    recordMatchCompletion(player.id, room.winnerIds.includes(player.id));
+  }
+}
+
+export async function submitRoomMove(code, user, placements) {
+  const room = getRoom(code);
+  if (!room) return { ok: false, error: "Ruang permainan tidak ditemukan" };
+  if (room.status !== "PLAYING") return { ok: false, error: "Permainan belum berlangsung" };
+
+  const currentPlayer = room.players[room.turnIndex];
+  if (!currentPlayer || currentPlayer.id !== user.id) {
+    return { ok: false, error: "Sekarang bukan giliranmu" };
+  }
+
+  if (!Array.isArray(placements) || placements.length === 0) {
+    return { ok: false, error: "Letakkan minimal 1 tile di papan" };
+  }
+
+  const seenIndexes = new Set();
+  const normalizedPlacements = [];
+  for (const entry of placements) {
+    const index = Number(entry?.index);
+    const letter = typeof entry?.letter === "string" ? entry.letter.trim().toUpperCase() : "";
+    if (!Number.isInteger(index) || index < 0 || index >= BOARD_SIZE * BOARD_SIZE) {
+      return { ok: false, error: "Posisi kotak tidak valid" };
+    }
+    if (!/^[A-Z]$/.test(letter)) {
+      return { ok: false, error: "Huruf tile tidak valid" };
+    }
+    if (seenIndexes.has(index) || room.board.has(index)) {
+      return { ok: false, error: "Kotak papan sudah terisi" };
+    }
+    seenIndexes.add(index);
+    normalizedPlacements.push({ index, letter });
+  }
+
+  // Verify letters exist in player's server-held rack
+  const availableRack = [...currentPlayer.rack];
+  const consumedRackIndexes = [];
+  for (const { letter } of normalizedPlacements) {
+    const rackIdx = availableRack.findIndex(
+      (tile, idx) => !consumedRackIndexes.includes(idx) && tile.letter === letter,
+    );
+    if (rackIdx === -1) {
+      return { ok: false, error: `Huruf ${letter} tidak tersedia di rakmu` };
+    }
+    consumedRackIndexes.push(rackIdx);
+  }
+
+  const isFirstMove = room.board.size === 0;
+  if (isFirstMove) {
+    if (!seenIndexes.has(CENTER_INDEX)) {
+      return { ok: false, error: "Kata pertama harus melewati kotak bintang tengah" };
+    }
+  } else {
+    const connects = normalizedPlacements.some(({ index }) =>
+      isAdjacentToBoard(room.board, index),
+    );
+    if (!connects) {
+      return { ok: false, error: "Tile baru harus terhubung dengan tile yang sudah ada" };
+    }
+  }
+
+  const rows = new Set(normalizedPlacements.map((p) => Math.floor(p.index / BOARD_SIZE)));
+  const cols = new Set(normalizedPlacements.map((p) => p.index % BOARD_SIZE));
+  if (rows.size > 1 && cols.size > 1) {
+    return { ok: false, error: "Tile baru harus sejajar dalam satu baris atau kolom" };
+  }
+
+  const tempBoard = new Map(room.board);
+  for (const { index, letter } of normalizedPlacements) {
+    tempBoard.set(index, {
+      letter,
+      value: LETTER_VALUES[letter],
+      placedBy: currentPlayer.username,
+    });
+  }
+
+  const horizontal = rows.size === 1;
+  const coords = normalizedPlacements.map((p) =>
+    horizontal ? p.index % BOARD_SIZE : Math.floor(p.index / BOARD_SIZE),
+  );
+  const fixed = horizontal ? [...rows][0] : [...cols][0];
+  let start = Math.min(...coords);
+  let end = Math.max(...coords);
+
+  while (
+    start > 0 &&
+    tempBoard.has(horizontal ? fixed * BOARD_SIZE + start - 1 : (start - 1) * BOARD_SIZE + fixed)
+  ) {
+    start -= 1;
+  }
+  while (
+    end < BOARD_SIZE - 1 &&
+    tempBoard.has(horizontal ? fixed * BOARD_SIZE + end + 1 : (end + 1) * BOARD_SIZE + fixed)
+  ) {
+    end += 1;
+  }
+
+  const lineIndexes = Array.from({ length: end - start + 1 }, (_, offset) =>
+    horizontal ? fixed * BOARD_SIZE + start + offset : (start + offset) * BOARD_SIZE + fixed,
+  );
+
+  if (lineIndexes.some((idx) => !tempBoard.has(idx))) {
+    return { ok: false, error: "Susunan tile harus berjejer tanpa celah" };
+  }
+
+  const word = lineIndexes.map((idx) => tempBoard.get(idx).letter).join("");
+  if (word.length < 2 || word.length > 15) {
+    return { ok: false, error: "Kata harus terdiri dari 2 sampai 15 huruf" };
+  }
+
+  const validation = await validateWordInDictionary(word, room.language);
+  if (!validation.valid) {
+    return { ok: false, error: validation.error };
+  }
+
+  // Calculate score with Scrabble premium square multipliers for newly placed tiles
+  let wordMultiplier = 1;
+  let baseSum = 0;
+  for (const idx of lineIndexes) {
+    const tile = tempBoard.get(idx);
+    let letterScore = tile.value;
+    if (seenIndexes.has(idx)) {
+      const r = Math.floor(idx / BOARD_SIZE);
+      const c = idx % BOARD_SIZE;
+      const premium = PREMIUM_SQUARES.get(`${r}-${c}`);
+      if (premium === "DL") letterScore *= 2;
+      else if (premium === "TL") letterScore *= 3;
+      else if (premium === "DW" || (r === 7 && c === 7)) wordMultiplier *= 2;
+      else if (premium === "TW") wordMultiplier *= 3;
+    }
+    baseSum += letterScore;
+  }
+  const earnedPoints = baseSum * wordMultiplier;
+
+  // Commit board & rack updates
+  room.board = tempBoard;
+  const remainingRack = currentPlayer.rack.filter(
+    (_, idx) => !consumedRackIndexes.includes(idx),
+  );
+  remainingRack.push(...drawTiles(room.tileBag, RACK_SIZE - remainingRack.length));
+  currentPlayer.rack = remainingRack;
+  currentPlayer.score += earnedPoints;
+  currentPlayer.wordsCount += 1;
+  room.consecutivePasses = 0;
+
+  const moveRecord = {
+    id: crypto.randomUUID(),
+    userId: currentPlayer.id,
+    username: currentPlayer.username,
+    word: word.toLowerCase(),
+    points: earnedPoints,
+    language: room.language,
+    turnNumber: room.turnNumber,
+    createdAt: new Date().toISOString(),
+  };
+  room.moves.unshift(moveRecord);
+
+  // Accumulate points into the player's personal account wallet
+  const creditResult = creditMultiplayerPoints(user, {
+    word,
+    points: earnedPoints,
+    language: room.language,
+    roomCode: room.code,
+  });
+
+  if (room.tileBag.length === 0 && currentPlayer.rack.length === 0) {
+    finalizeRoom(room);
+  } else {
+    room.turnIndex = (room.turnIndex + 1) % room.players.length;
+    room.turnNumber += 1;
+  }
+
+  return {
+    ok: true,
+    room,
+    move: moveRecord,
+    personalWallet: creditResult.wallet,
+  };
+}
+
+export function passRoomTurn(code, userId) {
+  const room = getRoom(code);
+  if (!room) return { ok: false, error: "Ruang permainan tidak ditemukan" };
+  if (room.status !== "PLAYING") return { ok: false, error: "Permainan belum berlangsung" };
+
+  const currentPlayer = room.players[room.turnIndex];
+  if (!currentPlayer || currentPlayer.id !== userId) {
+    return { ok: false, error: "Sekarang bukan giliranmu" };
+  }
+
+  room.consecutivePasses += 1;
+  if (room.consecutivePasses >= room.players.length * 2) {
+    finalizeRoom(room);
+  } else {
+    room.turnIndex = (room.turnIndex + 1) % room.players.length;
+    room.turnNumber += 1;
+  }
+  return { ok: true, room };
+}
+
+export function swapRoomTiles(code, userId) {
+  const room = getRoom(code);
+  if (!room) return { ok: false, error: "Ruang permainan tidak ditemukan" };
+  if (room.status !== "PLAYING") return { ok: false, error: "Permainan belum berlangsung" };
+
+  const currentPlayer = room.players[room.turnIndex];
+  if (!currentPlayer || currentPlayer.id !== userId) {
+    return { ok: false, error: "Sekarang bukan giliranmu" };
+  }
+  if (room.tileBag.length === 0) {
+    return { ok: false, error: "Kantong tile sudah kosong" };
+  }
+
+  const oldRack = [...currentPlayer.rack];
+  room.tileBag.unshift(...oldRack);
+  for (let i = room.tileBag.length - 1; i > 0; i -= 1) {
+    const j = crypto.randomInt(0, i + 1);
+    [room.tileBag[i], room.tileBag[j]] = [room.tileBag[j], room.tileBag[i]];
+  }
+  currentPlayer.rack = drawTiles(room.tileBag, oldRack.length);
+  room.turnIndex = (room.turnIndex + 1) % room.players.length;
+  room.turnNumber += 1;
+  return { ok: true, room };
+}
+
+export function finishRoomEarly(code, userId) {
+  const room = getRoom(code);
+  if (!room) return { ok: false, error: "Ruang permainan tidak ditemukan" };
+  if (room.hostId !== userId) {
+    return { ok: false, error: "Hanya pembuat ruang yang dapat mengakhiri permainan" };
+  }
+  if (room.status === "PLAYING") {
+    finalizeRoom(room);
+  }
+  return { ok: true, room };
+}
+
+export function serializeRoomForUser(room, userId) {
+  const boardEntries = [];
+  for (const [index, tile] of room.board.entries()) {
+    boardEntries.push({ index, ...tile });
+  }
+
+  const me = room.players.find((p) => p.id === userId);
+  return {
+    code: room.code,
+    hostId: room.hostId,
+    maxPlayers: room.maxPlayers,
+    language: room.language,
+    status: room.status,
+    board: boardEntries,
+    bagCount: room.tileBag.length,
+    turnIndex: room.turnIndex,
+    turnNumber: room.turnNumber,
+    currentTurnUserId: room.players[room.turnIndex]?.id ?? null,
+    players: room.players.map((p) => ({
+      id: p.id,
+      username: p.username,
+      equippedEmblem: p.equippedEmblem,
+      score: p.score,
+      rackCount: p.rack.length,
+      wordsCount: p.wordsCount,
+      connected: p.connected,
+    })),
+    myRack: me ? me.rack.map((t) => ({ ...t })) : [],
+    moves: room.moves.slice(0, 25),
+    winnerIds: room.winnerIds,
+  };
+}

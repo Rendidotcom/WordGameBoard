@@ -9,6 +9,21 @@ import {
   calculateScrabblePoints,
   normalizeWord,
 } from "../api/_lib/game.js";
+import { getRewardById } from "../api/_lib/rewards.js";
+import {
+  CENTER_INDEX,
+  createRoom,
+  joinRoom,
+  passRoomTurn,
+  serializeRoomForUser,
+  startRoom,
+  submitRoomMove,
+} from "../api/_lib/rooms.js";
+import {
+  creditMultiplayerPoints,
+  getPlayerWallet,
+  redeemPlayerReward,
+} from "../api/_lib/supabase.js";
 
 test("normalizes submitted words", () => {
   assert.equal(normalizeWord("  QuIz  "), "quiz");
@@ -43,4 +58,74 @@ test("validates Indonesian and Sundanese vocabulary", async () => {
 
   const suInvalid = await validateWordInDictionary("xyzqq", "su");
   assert.equal(suInvalid.valid, false);
+});
+
+test("multiplayer room supports 3 players, turn order, and personal point accumulation", async () => {
+  const p1 = { id: "u-mp-1", email: "p1@example.com", user_metadata: { username: "Andi" } };
+  const p2 = { id: "u-mp-2", email: "p2@example.com", user_metadata: { username: "Budi" } };
+  const p3 = { id: "u-mp-3", email: "p3@example.com", user_metadata: { username: "Citra" } };
+  const p4 = { id: "u-mp-4", email: "p4@example.com", user_metadata: { username: "Dedi" } };
+
+  const room = createRoom(p1, { maxPlayers: 3, language: "id" });
+  assert.equal(room.maxPlayers, 3);
+  assert.equal(joinRoom(room.code, p2).ok, true);
+  assert.equal(joinRoom(room.code, p3).ok, true);
+  assert.equal(joinRoom(room.code, p4).ok, false);
+
+  const started = startRoom(room.code, p1.id);
+  assert.equal(started.ok, true);
+
+  // Force known rack letters for deterministic test
+  room.players[0].rack = [
+    { letter: "A", value: 1 },
+    { letter: "D", value: 2 },
+    { letter: "A", value: 1 },
+    { letter: "R", value: 1 },
+    { letter: "U", value: 1 },
+    { letter: "M", value: 3 },
+    { letter: "H", value: 4 },
+  ];
+
+  // Player 2 cannot move out of turn
+  const wrongTurn = await submitRoomMove(room.code, p2, [
+    { index: CENTER_INDEX, letter: "A" },
+    { index: CENTER_INDEX + 1, letter: "D" },
+  ]);
+  assert.equal(wrongTurn.ok, false);
+
+  // Player 1 plays "ADA" across center square
+  const move = await submitRoomMove(room.code, p1, [
+    { index: CENTER_INDEX, letter: "A" },
+    { index: CENTER_INDEX + 1, letter: "D" },
+    { index: CENTER_INDEX + 2, letter: "A" },
+  ]);
+  assert.equal(move.ok, true);
+  assert.equal(move.move.word, "ada");
+  assert.ok(move.move.points > 0);
+  assert.ok(getPlayerWallet(p1).totalPoints >= move.move.points);
+
+  // Turn advanced to player 2; serialized view hides p1 rack from p2
+  const viewForP2 = serializeRoomForUser(room, p2.id);
+  assert.equal(viewForP2.currentTurnUserId, p2.id);
+  assert.equal(viewForP2.myRack.length, 7);
+
+  assert.equal(passRoomTurn(room.code, p2.id).ok, true);
+  assert.equal(serializeRoomForUser(room, p3.id).currentTurnUserId, p3.id);
+});
+
+test("rewards redemption deducts available points and keeps total lifetime points", () => {
+  const user = { id: "u-rew-1", email: "rew@example.com", user_metadata: { username: "Sari" } };
+  creditMultiplayerPoints(user, { word: "rumah", points: 20, language: "id" });
+
+  const star = getRewardById("star-id");
+  assert.ok(star);
+
+  const redeemed = redeemPlayerReward(user, star);
+  assert.equal(redeemed.ok, true);
+  assert.equal(redeemed.wallet.totalPoints, 20);
+  assert.equal(redeemed.wallet.availablePoints, 5);
+  assert.equal(redeemed.wallet.spentPoints, 15);
+
+  const duplicate = redeemPlayerReward(user, star);
+  assert.equal(duplicate.ok, false);
 });

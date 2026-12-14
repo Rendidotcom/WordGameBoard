@@ -309,4 +309,30 @@ test("multiplayer stays active past turn 5 through extended passes until explici
   assert.equal(redeemed.wallet.availablePoints, guestWalletBefore.totalPoints - 15);
 });
 
+test("validates common everyday 2-3 letter words across Indonesian, Sundanese, and English", async () => {
+  for (const w of ["ku", "ya", "bu", "pa", "aja", "lah", "mah", "teh", "oke", "yuk"]) {
+    const res = await validateWordInDictionary(w, "id");
+    assert.equal(res.valid, true, `Expected Indonesian word "${w}" to be valid`);
+  }
+  for (const w of ["ba", "bae", "beh", "boa", "duh", "euy", "hade", "mah", "na", "pek", "teh", "weh", "iya"]) {
+    const res = await validateWordInDictionary(w, "su");
+    assert.equal(res.valid, true, `Expected Sundanese word "${w}" to be valid`);
+  }
+  for (const w of ["ok", "ox", "ax", "ex", "hi", "ho", "ha", "uh", "um", "be", "is"]) {
+    const res = await validateWordInDictionary(w, "en");
+    assert.equal(res.valid, true, `Expected English word "${w}" to be valid`);
+  }
+});
+
+test("fallback solo points survive even when external basePoints reads 0", () => {
+  const user = { id: "u-zero-base", email: "zb@example.com", user_metadata: { username: "ZeroBase" } };
+  const solo = recordFallbackMove(user, "ku", "id");
+  assert.ok(solo.points > 0);
+  const walletAfterZeroRead = getPlayerWallet(user, 0);
+  assert.equal(walletAfterZeroRead.totalPoints, solo.points);
+  assert.equal(walletAfterZeroRead.availablePoints, solo.points);
+  assert.equal(getFallbackMoves(user.id, 10).length, 1);
+});
+
+
 

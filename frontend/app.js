@@ -1,6 +1,6 @@
-import { getProfile, logout } from "./auth.js";
-import { createMultiplayerController } from "./multiplayer-ui.js";
-import { createRewardsController, playCelebrationChime } from "./rewards-ui.js";
+import { getProfile, logout } from "./auth.js?v=3";
+import { createMultiplayerController } from "./multiplayer-ui.js?v=3";
+import { createRewardsController, playCelebrationChime } from "./rewards-ui.js?v=3";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -115,11 +115,26 @@ function applyWalletToProfile(wallet) {
   rewardsController.renderShop(profile);
 }
 
+function prependMove(move) {
+  if (!move?.id) return;
+  if (!latestMoves.some((m) => m.id === move.id)) {
+    latestMoves = [move, ...latestMoves].slice(0, 100);
+  }
+}
+
 const multiplayerController = createMultiplayerController({
   getProfile: () => profile,
   onStatus: showStatus,
-  onWalletUpdated: (wallet) => {
-    if (wallet) applyWalletToProfile(wallet);
+  onWalletUpdated: (wallet, move = null) => {
+    if (move) {
+      prependMove(move);
+      renderHistory(latestMoves);
+    }
+    if (wallet) {
+      applyWalletToProfile(wallet);
+    } else if (move && profile) {
+      rewardsController.renderDashboard(profile, latestMoves);
+    }
     refreshAccountAndViews();
   },
 });
@@ -169,8 +184,12 @@ function updateHeaderAccount() {
 async function refreshAccountAndViews() {
   try {
     const data = await getProfile();
-    profile = data.user;
-    latestMoves = data.moves ?? [];
+    if (data?.user) {
+      profile = data.user;
+    }
+    if (Array.isArray(data?.moves)) {
+      latestMoves = data.moves;
+    }
     updateHeaderAccount();
     renderHistory(latestMoves);
     rewardsController.renderDashboard(profile, latestMoves);
@@ -251,9 +270,20 @@ function drawTiles(count) {
   return tiles;
 }
 
+let statusTimer = null;
 function showStatus(message, isError = true) {
+  if (statusTimer) {
+    clearTimeout(statusTimer);
+    statusTimer = null;
+  }
   elements.status.textContent = message;
-  elements.status.className = `status ${isError ? "error" : "success"}`;
+  elements.status.className = message ? `status ${isError ? "error" : "success"}` : "status";
+  if (message) {
+    statusTimer = setTimeout(() => {
+      elements.status.textContent = "";
+      elements.status.className = "status";
+    }, isError ? 6000 : 4500);
+  }
 }
 
 function renderBoard() {
@@ -557,12 +587,18 @@ async function submitWord() {
     for (const index of candidate.indexes) {
       boardTiles.get(index).isNew = false;
     }
+    if (data.move) {
+      prependMove(data.move);
+      renderHistory(latestMoves);
+    }
     if (data.wallet) {
       applyWalletToProfile(data.wallet);
-    } else {
-      profile.points = data.points;
-      profile.availablePoints = data.availablePoints ?? data.points;
+    } else if (profile) {
+      profile.points = Number(data.points ?? profile.points ?? 0);
+      profile.availablePoints = Number(data.availablePoints ?? data.points ?? profile.availablePoints ?? 0);
       updateHeaderAccount();
+      rewardsController.renderDashboard(profile, latestMoves);
+      rewardsController.renderShop(profile);
     }
     rack.push(...drawTiles(RACK_SIZE - rack.length));
     moveNumber += 1;
@@ -633,6 +669,7 @@ if (elements.languageOptions) {
     }
   });
 }
+elements.status?.addEventListener("click", () => showStatus(""));
 elements.logout.addEventListener("click", async () => {
   try {
     await logout();

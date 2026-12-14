@@ -47,12 +47,22 @@ export default async function handler(req, res) {
         language: selectedLanguage,
       });
       const wallet = getPlayerWallet(authenticated.user, data[0].total_points);
+      const move = {
+        id: data[0].move_id ?? `${Date.now()}-${data[0].word}`,
+        user_id: authenticated.user.id,
+        word: data[0].word,
+        points: data[0].points,
+        language: selectedLanguage,
+        mode: "solo",
+        created_at: new Date().toISOString(),
+      };
       return sendJson(res, 200, {
         word: data[0].word,
         points: wallet.totalPoints,
         availablePoints: wallet.availablePoints,
         addedPoints: data[0].points,
         wallet,
+        move,
         language: selectedLanguage,
       });
     }
@@ -73,6 +83,7 @@ export default async function handler(req, res) {
       availablePoints: fallback.wallet.availablePoints,
       addedPoints: fallback.points,
       wallet: fallback.wallet,
+      move: fallback.move,
       language: selectedLanguage,
     });
   } catch (error) {

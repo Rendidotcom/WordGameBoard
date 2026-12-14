@@ -1,4 +1,4 @@
-import { apiRequest } from "./auth.js";
+import { apiRequest } from "./auth.js?v=3";
 
 const CATEGORY_LABELS = {
   emblem: "Emblem",

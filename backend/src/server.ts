@@ -23,7 +23,8 @@ app.use(
   express.static("frontend", {
     setHeaders(res, filePath) {
       if (/\.(html|js|css)$/i.test(filePath)) {
-        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+        res.setHeader("Pragma", "no-cache");
       }
     },
   }),

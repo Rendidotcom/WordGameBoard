@@ -480,6 +480,7 @@ function getOrCreateExtras(userId) {
   if (!extras) {
     extras = {
       bonusPoints: 0,
+      fallbackSoloPoints: 0,
       lastKnownBasePoints: null,
       spentPoints: 0,
       unlockedRewards: [],
@@ -489,6 +490,9 @@ function getOrCreateExtras(userId) {
       recentMoves: [],
     };
     accountExtras.set(userId, extras);
+  }
+  if (typeof extras.fallbackSoloPoints !== "number") {
+    extras.fallbackSoloPoints = 0;
   }
   return extras;
 }
@@ -537,8 +541,12 @@ export function recordFallbackMove(user, word, language = "en", customPoints = n
   const addedPoints = typeof customPoints === "number" && customPoints > 0
     ? customPoints
     : calculateScrabblePoints(normalized);
-  profile.points += addedPoints;
-  mockStore.profiles.set(user.id, profile);
+  const extras = getOrCreateExtras(user.id);
+  if (mode === "multiplayer") {
+    extras.bonusPoints += addedPoints;
+  } else {
+    extras.fallbackSoloPoints += addedPoints;
+  }
   const move = {
     id: crypto.randomUUID(),
     user_id: user.id,
@@ -549,15 +557,15 @@ export function recordFallbackMove(user, word, language = "en", customPoints = n
     room_code: roomCode,
     created_at: new Date().toISOString(),
   };
-  mockStore.moves.push(move);
-  const extras = getOrCreateExtras(user.id);
-  extras.lastKnownBasePoints = profile.points;
+  extras.recentMoves.push(move);
   persistToDisk();
+  const wallet = getPlayerWallet(user);
   return {
+    move,
     word: normalized,
     points: addedPoints,
-    total_points: profile.points + extras.bonusPoints,
-    wallet: getPlayerWallet(user, profile.points),
+    total_points: wallet.totalPoints,
+    wallet,
     language,
     mode,
   };
@@ -567,15 +575,15 @@ export function getPlayerWallet(user, basePoints = null) {
   const profile = getOrCreateFallbackProfile(user);
   const extras = getOrCreateExtras(user.id);
   if (typeof basePoints === "number") {
-    extras.lastKnownBasePoints = basePoints;
+    extras.lastKnownBasePoints = Math.max(extras.lastKnownBasePoints ?? 0, basePoints);
   }
   const effectiveBase =
     typeof basePoints === "number"
-      ? basePoints
+      ? Math.max(basePoints, extras.lastKnownBasePoints ?? 0)
       : typeof extras.lastKnownBasePoints === "number"
         ? extras.lastKnownBasePoints
         : profile.points;
-  const totalPoints = effectiveBase + extras.bonusPoints;
+  const totalPoints = effectiveBase + extras.fallbackSoloPoints + extras.bonusPoints;
   const availablePoints = Math.max(0, totalPoints - extras.spentPoints);
   return {
     totalPoints,

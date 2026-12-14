@@ -1,26 +1,16 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
-
-export function sendJson(
-  res: VercelResponse,
-  status: number,
-  body: Record<string, unknown>,
-): VercelResponse {
+export function sendJson(res, status, body) {
   res.setHeader("Content-Type", "application/json");
   return res.status(status).json(body);
 }
 
-export function requireMethod(
-  req: VercelRequest,
-  res: VercelResponse,
-  method: string,
-): boolean {
+export function requireMethod(req, res, method) {
   if (req.method === method) return true;
   res.setHeader("Allow", method);
   sendJson(res, 405, { error: "Method not allowed" });
   return false;
 }
 
-export function getBearerToken(req: VercelRequest): string | null {
+export function getBearerToken(req) {
   const authorization = req.headers.authorization;
   if (!authorization || !authorization.startsWith("Bearer ")) return null;
 
@@ -28,6 +18,6 @@ export function getBearerToken(req: VercelRequest): string | null {
   return token || null;
 }
 
-export function isNonEmptyString(value: unknown): value is string {
+export function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }

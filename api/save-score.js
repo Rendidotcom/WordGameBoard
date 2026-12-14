@@ -1,21 +1,17 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
 import {
   getBearerToken,
   isNonEmptyString,
   requireMethod,
   sendJson,
-} from "./_lib/http";
+} from "./_lib/http.js";
 import {
   getAuthenticatedClient,
   getSupabaseClient,
-} from "./_lib/supabase";
+} from "./_lib/supabase.js";
 
 const WORD_PATTERN = /^[a-z]+$/i;
 
-export default async function handler(
-  req: VercelRequest,
-  res: VercelResponse,
-): Promise<VercelResponse> {
+export default async function handler(req, res) {
   if (!requireMethod(req, res, "POST")) return res;
 
   const accessToken = getBearerToken(req);

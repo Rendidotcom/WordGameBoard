@@ -1,14 +1,10 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
-import { isNonEmptyString, requireMethod, sendJson } from "./_lib/http";
+import { isNonEmptyString, requireMethod, sendJson } from "./_lib/http.js";
 import {
   getAuthenticatedClient,
   getSupabaseClient,
-} from "./_lib/supabase";
+} from "./_lib/supabase.js";
 
-export default async function handler(
-  req: VercelRequest,
-  res: VercelResponse,
-): Promise<VercelResponse> {
+export default async function handler(req, res) {
   if (!requireMethod(req, res, "POST")) return res;
 
   const { email, password } = req.body ?? {};
@@ -42,7 +38,7 @@ export default async function handler(
 
     const username =
       profile?.username ??
-      (data.user.user_metadata.username as string | undefined) ??
+      data.user.user_metadata.username ??
       data.user.email ??
       "Player";
 

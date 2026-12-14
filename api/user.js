@@ -1,15 +1,7 @@
-import type { VercelRequest, VercelResponse } from "@vercel/node";
-import {
-  getBearerToken,
-  requireMethod,
-  sendJson,
-} from "./_lib/http";
-import { getSupabaseClient } from "./_lib/supabase";
+import { getBearerToken, requireMethod, sendJson } from "./_lib/http.js";
+import { getSupabaseClient } from "./_lib/supabase.js";
 
-export default async function handler(
-  req: VercelRequest,
-  res: VercelResponse,
-): Promise<VercelResponse> {
+export default async function handler(req, res) {
   if (!requireMethod(req, res, "GET")) return res;
 
   const accessToken = getBearerToken(req);

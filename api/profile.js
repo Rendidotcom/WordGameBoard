@@ -8,6 +8,7 @@ import {
 
 export default async function handler(req, res) {
   if (!requireMethod(req, res, "GET")) return res;
+  res.setHeader("Cache-Control", "no-store");
 
   try {
     const authenticated = await getRequestUser(req, res);

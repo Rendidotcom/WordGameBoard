@@ -101,10 +101,25 @@ const rewardsController = createRewardsController({
   onNavigateShop: () => switchView("rewards"),
 });
 
+function applyWalletToProfile(wallet) {
+  if (!profile || !wallet) return;
+  if (typeof wallet.totalPoints === "number") profile.points = wallet.totalPoints;
+  if (typeof wallet.availablePoints === "number") profile.availablePoints = wallet.availablePoints;
+  if (typeof wallet.spentPoints === "number") profile.spentPoints = wallet.spentPoints;
+  if (Array.isArray(wallet.unlockedRewards)) profile.unlockedRewards = wallet.unlockedRewards;
+  if ("equippedEmblem" in wallet) profile.equippedEmblem = wallet.equippedEmblem;
+  if (typeof wallet.matchesPlayed === "number") profile.matchesPlayed = wallet.matchesPlayed;
+  if (typeof wallet.multiplayerWins === "number") profile.multiplayerWins = wallet.multiplayerWins;
+  updateHeaderAccount();
+  rewardsController.renderDashboard(profile, latestMoves);
+  rewardsController.renderShop(profile);
+}
+
 const multiplayerController = createMultiplayerController({
   getProfile: () => profile,
   onStatus: showStatus,
-  onWalletUpdated: () => {
+  onWalletUpdated: (wallet) => {
+    if (wallet) applyWalletToProfile(wallet);
     refreshAccountAndViews();
   },
 });
@@ -123,8 +138,12 @@ function switchView(viewName) {
     multiplayerController.refreshOpenRooms();
   } else if (viewName === "dashboard") {
     rewardsController.renderDashboard(profile, latestMoves);
+    refreshAccountAndViews();
   } else if (viewName === "rewards") {
     rewardsController.renderShop(profile);
+    refreshAccountAndViews();
+  } else if (viewName === "solo") {
+    refreshAccountAndViews();
   }
 }
 
@@ -504,19 +523,18 @@ async function submitWord() {
     for (const index of candidate.indexes) {
       boardTiles.get(index).isNew = false;
     }
-    profile.points = data.points;
-    elements.points.textContent = data.points.toString();
+    if (data.wallet) {
+      applyWalletToProfile(data.wallet);
+    } else {
+      profile.points = data.points;
+      profile.availablePoints = data.availablePoints ?? data.points;
+      updateHeaderAccount();
+    }
     rack.push(...drawTiles(RACK_SIZE - rack.length));
     moveNumber += 1;
     elements.turnBadge.textContent = `Giliran ${moveNumber}`;
 
-    const profileData = await getProfile();
-    profile = profileData.user;
-    latestMoves = profileData.moves ?? [];
-    updateHeaderAccount();
-    renderHistory(latestMoves);
-    rewardsController.renderDashboard(profile, latestMoves);
-    rewardsController.renderShop(profile);
+    await refreshAccountAndViews();
     renderAll();
 
     const hasSoundUnlock = (profile.unlockedRewards ?? []).some(

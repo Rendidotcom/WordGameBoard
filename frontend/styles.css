@@ -1079,6 +1079,87 @@ button:disabled {
   color: #991b1b;
 }
 
+.turn-banner {
+  display: flex;
+  margin: 0 0 1rem;
+  padding: 0.85rem 1.05rem;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  background: #f8fafc;
+  border: 1.5px solid var(--line);
+  border-radius: 0.9rem;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.turn-banner.is-mine {
+  background: #eef2ff;
+  border-color: var(--blue);
+  box-shadow: 0 8px 22px rgb(49 87 213 / 12%);
+}
+
+.turn-banner.is-urgent {
+  background: #fef3f2;
+  border-color: #f04438;
+}
+
+.turn-banner-copy strong {
+  display: block;
+  font-size: 0.98rem;
+}
+
+.turn-banner-copy p {
+  margin: 0.18rem 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.turn-countdown-box {
+  display: grid;
+  min-width: 96px;
+  padding: 0.45rem 0.75rem;
+  text-align: center;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+}
+
+.turn-countdown-label {
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.turn-countdown-value {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.turn-banner.is-mine .turn-countdown-value {
+  color: var(--blue);
+}
+
+.turn-banner.is-urgent .turn-countdown-value {
+  color: #b42318;
+}
+
+.active-turn-tag {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.12rem 0.42rem;
+  color: #fff;
+  background: var(--blue);
+  border-radius: 0.35rem;
+  font-size: 0.65rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 @media (max-width: 1020px) {
   .game-layout,
   .mp-room-layout,
@@ -1127,7 +1208,8 @@ button:disabled {
 
   .dashboard-hero,
   .rewards-header,
-  .waiting-banner {
+  .waiting-banner,
+  .turn-banner {
     flex-direction: column;
     align-items: flex-start;
   }

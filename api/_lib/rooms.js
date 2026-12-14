@@ -11,6 +11,12 @@ import {
 export const BOARD_SIZE = 15;
 export const CENTER_INDEX = Math.floor(BOARD_SIZE / 2) * BOARD_SIZE + Math.floor(BOARD_SIZE / 2);
 export const RACK_SIZE = 7;
+export const TURN_DURATION_MS = 60_000;
+
+let onRoomTimeoutBroadcast = null;
+export function setRoomTimeoutBroadcast(callback) {
+  onRoomTimeoutBroadcast = typeof callback === "function" ? callback : null;
+}
 
 const PREMIUM_SQUARES = new Map([
   ["0-0", "TW"], ["0-7", "TW"], ["0-14", "TW"],
@@ -97,11 +103,19 @@ function getPlayerDisplay(user) {
   };
 }
 
-export function createRoom(hostUser, { maxPlayers = 2, language = "id" } = {}) {
+export function createRoom(
+  hostUser,
+  { maxPlayers = 2, language = "id", turnDurationMs = TURN_DURATION_MS } = {},
+) {
   const clampedMax = [2, 3, 4].includes(Number(maxPlayers)) ? Number(maxPlayers) : 2;
   const lang = normalizeLanguage(language);
   const code = generateRoomCode();
   const hostDisplay = getPlayerDisplay(hostUser);
+  const parsedDuration = Number(turnDurationMs);
+  const effectiveDuration =
+    Number.isFinite(parsedDuration) && parsedDuration >= 100
+      ? Math.min(300_000, Math.round(parsedDuration))
+      : TURN_DURATION_MS;
 
   const room = {
     code,
@@ -127,6 +141,11 @@ export function createRoom(hostUser, { maxPlayers = 2, language = "id" } = {}) {
     turnIndex: 0,
     turnNumber: 1,
     consecutivePasses: 0,
+    turnDurationMs: effectiveDuration,
+    turnStartedAt: null,
+    turnExpiresAt: null,
+    turnTimeoutHandle: null,
+    lastNotice: null,
     winnerIds: [],
     createdAt: new Date().toISOString(),
   };
@@ -202,6 +221,73 @@ export function setPlayerConnected(code, userId, connected) {
   return room;
 }
 
+function clearTurnTimer(room) {
+  if (room?.turnTimeoutHandle) {
+    clearTimeout(room.turnTimeoutHandle);
+    room.turnTimeoutHandle = null;
+  }
+}
+
+function handleTurnTimeout(code, expectedTurnNumber) {
+  const room = getRoom(code);
+  if (!room || room.status !== "PLAYING" || room.turnNumber !== expectedTurnNumber) {
+    return;
+  }
+
+  const skippedPlayer = room.players[room.turnIndex];
+  room.consecutivePasses += 1;
+
+  if (room.consecutivePasses >= room.players.length * 2) {
+    finalizeRoom(room);
+    room.lastNotice = {
+      type: "finished_timeout",
+      skippedUserId: skippedPlayer?.id ?? null,
+      skippedUsername: skippedPlayer?.username ?? "Pemain",
+      message: "Semua pemain melewatkan giliran berturut-turut. Pertandingan selesai.",
+      turnNumber: room.turnNumber,
+      at: Date.now(),
+    };
+  } else {
+    room.turnIndex = (room.turnIndex + 1) % room.players.length;
+    room.turnNumber += 1;
+    const nextPlayer = room.players[room.turnIndex];
+    room.lastNotice = {
+      type: "timeout",
+      skippedUserId: skippedPlayer?.id ?? null,
+      skippedUsername: skippedPlayer?.username ?? "Pemain",
+      nextUserId: nextPlayer?.id ?? null,
+      nextUsername: nextPlayer?.username ?? "Pemain",
+      message: `Waktu ${skippedPlayer?.username ?? "Pemain"} habis (1 menit). Giliran dilanjutkan ke ${nextPlayer?.username ?? "Pemain"}.`,
+      turnNumber: room.turnNumber,
+      at: Date.now(),
+    };
+    scheduleTurnTimer(room);
+  }
+
+  onRoomTimeoutBroadcast?.(room.code, room.lastNotice);
+}
+
+function scheduleTurnTimer(room) {
+  clearTurnTimer(room);
+  if (!room || room.status !== "PLAYING") {
+    if (room) {
+      room.turnStartedAt = null;
+      room.turnExpiresAt = null;
+    }
+    return;
+  }
+  const now = Date.now();
+  room.turnStartedAt = now;
+  room.turnExpiresAt = now + room.turnDurationMs;
+  const expectedTurnNumber = room.turnNumber;
+  room.turnTimeoutHandle = setTimeout(() => {
+    handleTurnTimeout(room.code, expectedTurnNumber);
+  }, room.turnDurationMs);
+  if (typeof room.turnTimeoutHandle.unref === "function") {
+    room.turnTimeoutHandle.unref();
+  }
+}
+
 export function startRoom(code, userId) {
   const room = getRoom(code);
   if (!room) return { ok: false, status: 404, error: "Ruang permainan tidak ditemukan" };
@@ -215,6 +301,7 @@ export function startRoom(code, userId) {
     return { ok: true, room };
   }
 
+  clearTurnTimer(room);
   room.board = new Map();
   room.tileBag = buildTileBag(room.language);
   room.moves = [];
@@ -229,6 +316,17 @@ export function startRoom(code, userId) {
     player.wordsCount = 0;
     player.rack = drawTiles(room.tileBag, RACK_SIZE);
   }
+
+  const firstPlayer = room.players[0];
+  room.lastNotice = {
+    type: "started",
+    nextUserId: firstPlayer?.id ?? null,
+    nextUsername: firstPlayer?.username ?? "Pemain",
+    message: `Permainan dimulai! Giliran pertama: ${firstPlayer?.username ?? "Pemain"}.`,
+    turnNumber: room.turnNumber,
+    at: Date.now(),
+  };
+  scheduleTurnTimer(room);
 
   return { ok: true, room };
 }
@@ -248,6 +346,9 @@ function isAdjacentToBoard(board, index) {
 }
 
 function finalizeRoom(room) {
+  clearTurnTimer(room);
+  room.turnStartedAt = null;
+  room.turnExpiresAt = null;
   room.status = "FINISHED";
   const topScore = Math.max(...room.players.map((p) => p.score));
   room.winnerIds = room.players.filter((p) => p.score === topScore).map((p) => p.id);
@@ -421,9 +522,19 @@ export async function submitRoomMove(code, user, placements) {
 
   if (room.tileBag.length === 0 && currentPlayer.rack.length === 0) {
     finalizeRoom(room);
+    room.lastNotice = null;
   } else {
     room.turnIndex = (room.turnIndex + 1) % room.players.length;
     room.turnNumber += 1;
+    const nextPlayer = room.players[room.turnIndex];
+    room.lastNotice = {
+      type: "move",
+      nextUserId: nextPlayer?.id ?? null,
+      nextUsername: nextPlayer?.username ?? "Pemain",
+      turnNumber: room.turnNumber,
+      at: Date.now(),
+    };
+    scheduleTurnTimer(room);
   }
 
   return {
@@ -447,9 +558,27 @@ export function passRoomTurn(code, userId) {
   room.consecutivePasses += 1;
   if (room.consecutivePasses >= room.players.length * 2) {
     finalizeRoom(room);
+    room.lastNotice = {
+      type: "finished_pass",
+      message: "Semua pemain melewatkan giliran. Pertandingan selesai.",
+      turnNumber: room.turnNumber,
+      at: Date.now(),
+    };
   } else {
     room.turnIndex = (room.turnIndex + 1) % room.players.length;
     room.turnNumber += 1;
+    const nextPlayer = room.players[room.turnIndex];
+    room.lastNotice = {
+      type: "pass",
+      skippedUserId: currentPlayer.id,
+      skippedUsername: currentPlayer.username,
+      nextUserId: nextPlayer?.id ?? null,
+      nextUsername: nextPlayer?.username ?? "Pemain",
+      message: `${currentPlayer.username} melewatkan giliran. Sekarang giliran ${nextPlayer?.username ?? "Pemain"}.`,
+      turnNumber: room.turnNumber,
+      at: Date.now(),
+    };
+    scheduleTurnTimer(room);
   }
   return { ok: true, room };
 }
@@ -474,8 +603,21 @@ export function swapRoomTiles(code, userId) {
     [room.tileBag[i], room.tileBag[j]] = [room.tileBag[j], room.tileBag[i]];
   }
   currentPlayer.rack = drawTiles(room.tileBag, oldRack.length);
+  room.consecutivePasses = 0;
   room.turnIndex = (room.turnIndex + 1) % room.players.length;
   room.turnNumber += 1;
+  const nextPlayer = room.players[room.turnIndex];
+  room.lastNotice = {
+    type: "swap",
+    skippedUserId: currentPlayer.id,
+    skippedUsername: currentPlayer.username,
+    nextUserId: nextPlayer?.id ?? null,
+    nextUsername: nextPlayer?.username ?? "Pemain",
+    message: `${currentPlayer.username} menukar tile. Sekarang giliran ${nextPlayer?.username ?? "Pemain"}.`,
+    turnNumber: room.turnNumber,
+    at: Date.now(),
+  };
+  scheduleTurnTimer(room);
   return { ok: true, room };
 }
 
@@ -487,6 +629,12 @@ export function finishRoomEarly(code, userId) {
   }
   if (room.status === "PLAYING") {
     finalizeRoom(room);
+    room.lastNotice = {
+      type: "finished_early",
+      message: "Pertandingan diakhiri oleh pembuat ruang.",
+      turnNumber: room.turnNumber,
+      at: Date.now(),
+    };
   }
   return { ok: true, room };
 }
@@ -508,6 +656,11 @@ export function serializeRoomForUser(room, userId) {
     bagCount: room.tileBag.length,
     turnIndex: room.turnIndex,
     turnNumber: room.turnNumber,
+    turnDurationMs: room.turnDurationMs,
+    turnStartedAt: room.turnStartedAt,
+    turnExpiresAt: room.turnExpiresAt,
+    serverNow: Date.now(),
+    lastNotice: room.lastNotice,
     currentTurnUserId: room.players[room.turnIndex]?.id ?? null,
     players: room.players.map((p) => ({
       id: p.id,

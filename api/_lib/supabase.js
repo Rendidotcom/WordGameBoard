@@ -1,5 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { calculateScrabblePoints, normalizeWord } from "./game.js";
 
 // In-memory fallback store used when Supabase env vars are not configured
@@ -138,6 +141,7 @@ function createMockClient(accessToken = null) {
         });
 
         const session = createMockSession(userRecord);
+        persistToDisk();
         return {
           data: {
             user: { id, email: normalizedEmail },
@@ -158,6 +162,7 @@ function createMockClient(accessToken = null) {
         }
 
         const session = createMockSession(userRecord);
+        persistToDisk();
         return {
           data: {
             user: { id: userRecord.id, email: userRecord.email },
@@ -184,6 +189,7 @@ function createMockClient(accessToken = null) {
           };
         }
         const session = createMockSession(existing.user);
+        persistToDisk();
         return {
           data: { user: session.user, session },
           error: null,
@@ -408,11 +414,66 @@ export function getAuthenticatedClient(accessToken) {
 
 const accountExtras = new Map();
 
+let persistFilePath = null;
+
+function persistToDisk() {
+  if (!persistFilePath) return;
+  try {
+    const payload = {
+      users: [...mockStore.usersByEmail.values()],
+      sessions: [...mockStore.sessionsByAccessToken.values()],
+      profiles: [...mockStore.profiles.values()],
+      moves: mockStore.moves.slice(-500),
+      accountExtras: [...accountExtras.entries()],
+    };
+    fs.writeFileSync(persistFilePath, JSON.stringify(payload), "utf8");
+  } catch {
+    // Ignore disk persistence errors in read-only environments
+  }
+}
+
+export function enableDiskPersistence(
+  filePath = path.join(os.tmpdir(), "wordgameboard-state.json"),
+) {
+  persistFilePath = filePath;
+  try {
+    if (!fs.existsSync(persistFilePath)) return;
+    const raw = fs.readFileSync(persistFilePath, "utf8");
+    const parsed = JSON.parse(raw);
+    for (const u of parsed.users ?? []) {
+      if (u?.email && u?.id) {
+        mockStore.usersByEmail.set(u.email, u);
+        mockStore.usersById.set(u.id, u);
+      }
+    }
+    for (const s of parsed.sessions ?? []) {
+      if (s?.access_token && s?.refresh_token) {
+        mockStore.sessionsByAccessToken.set(s.access_token, s);
+        mockStore.sessionsByRefreshToken.set(s.refresh_token, s);
+      }
+    }
+    for (const p of parsed.profiles ?? []) {
+      if (p?.id) mockStore.profiles.set(p.id, p);
+    }
+    if (Array.isArray(parsed.moves)) {
+      mockStore.moves.push(...parsed.moves);
+    }
+    for (const [userId, extras] of parsed.accountExtras ?? []) {
+      if (userId && extras) {
+        accountExtras.set(userId, extras);
+      }
+    }
+  } catch {
+    // Ignore corrupt or missing cache file
+  }
+}
+
 function getOrCreateExtras(userId) {
   let extras = accountExtras.get(userId);
   if (!extras) {
     extras = {
       bonusPoints: 0,
+      lastKnownBasePoints: null,
       spentPoints: 0,
       unlockedRewards: [],
       equippedEmblem: null,
@@ -442,11 +503,12 @@ export function getOrCreateFallbackProfile(user) {
       points: 0,
     };
     mockStore.profiles.set(user.id, profile);
+    persistToDisk();
   }
   return { ...profile };
 }
 
-export function getFallbackMoves(userId, limit = 20) {
+export function getFallbackMoves(userId, limit = 30) {
   const extras = getOrCreateExtras(userId);
   const combined = [...mockStore.moves, ...extras.recentMoves]
     .filter((move) => move.user_id === userId);
@@ -481,10 +543,14 @@ export function recordFallbackMove(user, word, language = "en", customPoints = n
     created_at: new Date().toISOString(),
   };
   mockStore.moves.push(move);
+  const extras = getOrCreateExtras(user.id);
+  extras.lastKnownBasePoints = profile.points;
+  persistToDisk();
   return {
     word: normalized,
     points: addedPoints,
-    total_points: profile.points,
+    total_points: profile.points + extras.bonusPoints,
+    wallet: getPlayerWallet(user, profile.points),
     language,
     mode,
   };
@@ -493,7 +559,16 @@ export function recordFallbackMove(user, word, language = "en", customPoints = n
 export function getPlayerWallet(user, basePoints = null) {
   const profile = getOrCreateFallbackProfile(user);
   const extras = getOrCreateExtras(user.id);
-  const totalPoints = (typeof basePoints === "number" ? basePoints : profile.points) + extras.bonusPoints;
+  if (typeof basePoints === "number") {
+    extras.lastKnownBasePoints = basePoints;
+  }
+  const effectiveBase =
+    typeof basePoints === "number"
+      ? basePoints
+      : typeof extras.lastKnownBasePoints === "number"
+        ? extras.lastKnownBasePoints
+        : profile.points;
+  const totalPoints = effectiveBase + extras.bonusPoints;
   const availablePoints = Math.max(0, totalPoints - extras.spentPoints);
   return {
     totalPoints,
@@ -509,16 +584,9 @@ export function getPlayerWallet(user, basePoints = null) {
 export function creditMultiplayerPoints(user, { word, points, language = "id", roomCode = null }) {
   const normalized = normalizeWord(word);
   const addedPoints = Math.max(1, Math.round(points));
-  const profile = mockStore.profiles.get(user.id) ?? getOrCreateFallbackProfile(user);
+  getOrCreateFallbackProfile(user);
   const extras = getOrCreateExtras(user.id);
-  const config = getConfiguration();
-
-  if (!config || supabaseUnavailable) {
-    profile.points += addedPoints;
-    mockStore.profiles.set(user.id, profile);
-  } else {
-    extras.bonusPoints += addedPoints;
-  }
+  extras.bonusPoints += addedPoints;
 
   const move = {
     id: crypto.randomUUID(),
@@ -531,9 +599,10 @@ export function creditMultiplayerPoints(user, { word, points, language = "id", r
     created_at: new Date().toISOString(),
   };
   extras.recentMoves.push(move);
+  persistToDisk();
   return {
     move,
-    wallet: getPlayerWallet(user, (!config || supabaseUnavailable) ? profile.points : null),
+    wallet: getPlayerWallet(user),
   };
 }
 
@@ -557,6 +626,7 @@ export function redeemPlayerReward(user, reward, basePoints = null) {
   if (reward.category === "emblem" && !extras.equippedEmblem) {
     extras.equippedEmblem = reward.id;
   }
+  persistToDisk();
   return { ok: true, wallet: getPlayerWallet(user, basePoints) };
 }
 
@@ -564,6 +634,7 @@ export function equipPlayerEmblem(user, rewardId) {
   const extras = getOrCreateExtras(user.id);
   if (rewardId === null) {
     extras.equippedEmblem = null;
+    persistToDisk();
     return { ok: true, equippedEmblem: null };
   }
   const owned = extras.unlockedRewards.some((entry) => entry.rewardId === rewardId);
@@ -571,6 +642,7 @@ export function equipPlayerEmblem(user, rewardId) {
     return { ok: false, error: "Emblem belum ditukarkan" };
   }
   extras.equippedEmblem = rewardId;
+  persistToDisk();
   return { ok: true, equippedEmblem: rewardId };
 }
 
@@ -578,4 +650,5 @@ export function recordMatchCompletion(userId, won = false) {
   const extras = getOrCreateExtras(userId);
   extras.matchesPlayed += 1;
   if (won) extras.multiplayerWins += 1;
+  persistToDisk();
 }

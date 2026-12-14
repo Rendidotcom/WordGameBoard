@@ -16,12 +16,15 @@ import {
   joinRoom,
   passRoomTurn,
   serializeRoomForUser,
+  setRoomTimeoutBroadcast,
   startRoom,
   submitRoomMove,
 } from "../api/_lib/rooms.js";
 import {
   creditMultiplayerPoints,
+  getFallbackMoves,
   getPlayerWallet,
+  recordFallbackMove,
   redeemPlayerReward,
 } from "../api/_lib/supabase.js";
 
@@ -128,4 +131,45 @@ test("rewards redemption deducts available points and keeps total lifetime point
 
   const duplicate = redeemPlayerReward(user, star);
   assert.equal(duplicate.ok, false);
+});
+
+test("accumulates both solo and multiplayer points without losing base points", () => {
+  const user = { id: "u-acc-1", email: "acc@example.com", user_metadata: { username: "Rendi" } };
+  const solo = recordFallbackMove(user, "rumah", "id");
+  assert.equal(solo.wallet.totalPoints, 10);
+
+  const mp = creditMultiplayerPoints(user, {
+    word: "ada",
+    points: 8,
+    language: "id",
+    roomCode: "ABC123",
+  });
+  assert.equal(mp.wallet.totalPoints, 18);
+  assert.equal(mp.wallet.availablePoints, 18);
+  assert.equal(getPlayerWallet(user).totalPoints, 18);
+  assert.equal(getFallbackMoves(user.id, 10).length, 2);
+});
+
+test("automatically advances multiplayer turn when turn timer expires", async () => {
+  const p1 = { id: "u-to-1", email: "t1@example.com", user_metadata: { username: "Raka" } };
+  const p2 = { id: "u-to-2", email: "t2@example.com", user_metadata: { username: "Dina" } };
+  const room = createRoom(p1, { maxPlayers: 2, language: "id", turnDurationMs: 120 });
+  joinRoom(room.code, p2);
+
+  let broadcastedNotice = null;
+  setRoomTimeoutBroadcast((code, notice) => {
+    if (code === room.code) broadcastedNotice = notice;
+  });
+
+  startRoom(room.code, p1.id);
+  assert.equal(serializeRoomForUser(room, p1.id).currentTurnUserId, p1.id);
+
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  setRoomTimeoutBroadcast(null);
+
+  const afterTimeout = serializeRoomForUser(room, p2.id);
+  assert.equal(afterTimeout.currentTurnUserId, p2.id);
+  assert.equal(afterTimeout.turnNumber, 2);
+  assert.equal(broadcastedNotice?.type, "timeout");
+  assert.equal(broadcastedNotice?.nextUserId, p2.id);
 });

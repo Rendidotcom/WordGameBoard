@@ -2,7 +2,7 @@ import { getRequestUser, getUserClient } from "./_lib/auth.js";
 import { normalizeLanguage, validateWordInDictionary } from "./_lib/dictionaries.js";
 import { calculateScrabblePoints, normalizeWord } from "./_lib/game.js";
 import { requireMethod, sendJson } from "./_lib/http.js";
-import { recordFallbackMove } from "./_lib/supabase.js";
+import { getPlayerWallet, recordFallbackMove } from "./_lib/supabase.js";
 
 export default async function handler(req, res) {
   if (!requireMethod(req, res, "POST")) return res;
@@ -35,10 +35,13 @@ export default async function handler(req, res) {
     });
 
     if (!error && data?.[0]) {
+      const wallet = getPlayerWallet(authenticated.user, data[0].total_points);
       return sendJson(res, 200, {
         word: data[0].word,
-        points: data[0].total_points,
+        points: wallet.totalPoints,
+        availablePoints: wallet.availablePoints,
         addedPoints: data[0].points,
+        wallet,
         language: selectedLanguage,
       });
     }
@@ -55,8 +58,10 @@ export default async function handler(req, res) {
 
     return sendJson(res, 200, {
       word: fallback.word,
-      points: fallback.total_points,
+      points: fallback.wallet.totalPoints,
+      availablePoints: fallback.wallet.availablePoints,
       addedPoints: fallback.points,
+      wallet: fallback.wallet,
       language: selectedLanguage,
     });
   } catch (error) {

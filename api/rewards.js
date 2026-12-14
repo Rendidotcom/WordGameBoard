@@ -20,6 +20,7 @@ async function getBasePoints(authenticated) {
 export default async function handler(req, res) {
   if (req.method === "GET") {
     if (!requireMethod(req, res, "GET")) return res;
+    res.setHeader("Cache-Control", "no-store");
     const authenticated = await getRequestUser(req, res);
     if (!authenticated) {
       return sendJson(res, 401, { error: "Authentication required" });

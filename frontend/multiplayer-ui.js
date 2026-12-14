@@ -1,5 +1,5 @@
 import { apiRequest } from "./auth.js";
-import { playCelebrationChime } from "./rewards-ui.js";
+import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -42,6 +42,11 @@ export function createMultiplayerController({
   let localPlacements = new Map(); // index -> { letter, value }
   let localRack = [];
   let selectedRackIdx = null;
+  let serverClockOffset = 0;
+  let countdownInterval = null;
+  let warnedUrgentTurnKey = null;
+  let lastNotifiedTurnKey = null;
+  let lastNoticeAtSeen = 0;
 
   const els = {
     lobbyView: document.getElementById("mp-lobby-view"),
@@ -64,6 +69,10 @@ export function createMultiplayerController({
     winnerTitle: document.getElementById("mp-winner-title"),
     winnerSubtitle: document.getElementById("mp-winner-subtitle"),
     rematchBtn: document.getElementById("mp-rematch-btn"),
+    turnBanner: document.getElementById("mp-turn-banner"),
+    turnBannerTitle: document.getElementById("mp-turn-banner-title"),
+    turnBannerSub: document.getElementById("mp-turn-banner-sub"),
+    turnCountdown: document.getElementById("mp-turn-countdown"),
     board: document.getElementById("mp-board"),
     turnLabel: document.getElementById("mp-turn-label"),
     bagCount: document.getElementById("mp-bag-count"),
@@ -205,11 +214,84 @@ export function createMultiplayerController({
     return false;
   }
 
+  function formatCountdown(ms) {
+    const totalSecs = Math.max(0, Math.ceil(ms / 1000));
+    const mins = Math.floor(totalSecs / 60);
+    const secs = totalSecs % 60;
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+
+  function stopCountdownTicker() {
+    if (countdownInterval) {
+      clearInterval(countdownInterval);
+      countdownInterval = null;
+    }
+  }
+
+  function updateTurnBannerAndCountdown() {
+    if (!els.turnBanner) return;
+    if (!currentRoom || currentRoom.status !== "PLAYING" || !currentRoom.turnExpiresAt) {
+      els.turnBanner.hidden = true;
+      document.title = "WordGameBoard";
+      stopCountdownTicker();
+      return;
+    }
+
+    const me = getProfile();
+    const myTurn = Boolean(me) && currentRoom.currentTurnUserId === me.id;
+    const activePlayer = currentRoom.players[currentRoom.turnIndex];
+    const remainingMs = Math.max(0, currentRoom.turnExpiresAt - (Date.now() + serverClockOffset));
+    const remainingSecs = Math.ceil(remainingMs / 1000);
+    const isUrgent = remainingSecs <= 15;
+
+    els.turnBanner.hidden = false;
+    els.turnBanner.classList.toggle("is-mine", myTurn);
+    els.turnBanner.classList.toggle("is-urgent", isUrgent);
+
+    if (myTurn) {
+      els.turnBannerTitle.textContent = isUrgent
+        ? `Segera Kirim! Giliranmu hampir habis (${remainingSecs} detik)`
+        : `Giliran Kamu! Susun kata sekarang (Putaran ${currentRoom.turnNumber})`;
+      els.turnBannerSub.textContent =
+        "Kirim kata, lewati, atau tukar tile dalam 1 menit agar tidak dilewati otomatis.";
+      document.title = "(Giliranmu!) WordGameBoard";
+
+      const turnKey = `${currentRoom.code}:${currentRoom.turnNumber}`;
+      if (remainingSecs <= 10 && remainingSecs > 0 && warnedUrgentTurnKey !== turnKey) {
+        warnedUrgentTurnKey = turnKey;
+        playTurnReminderSound(true);
+        onStatus("Peringatan: Sisa 10 detik sebelum giliranmu dilanjutkan ke pemain berikutnya!", true);
+      }
+    } else {
+      els.turnBannerTitle.textContent = `Giliran ${activePlayer?.username ?? "Pemain"} sedang berlangsung`;
+      els.turnBannerSub.textContent =
+        "Jika tidak ada langkah dalam 1 menit, giliran otomatis dilanjutkan ke pemain berikutnya.";
+      document.title = "WordGameBoard";
+    }
+
+    if (els.turnCountdown) {
+      els.turnCountdown.textContent = formatCountdown(remainingMs);
+    }
+  }
+
+  function startCountdownTicker() {
+    updateTurnBannerAndCountdown();
+    if (!currentRoom || currentRoom.status !== "PLAYING") return;
+    if (!countdownInterval) {
+      countdownInterval = setInterval(updateTurnBannerAndCountdown, 250);
+    }
+  }
+
   function applyRoomState(room, lastMove = null) {
+    const prevStatus = currentRoom?.status;
     const turnChanged =
       !currentRoom ||
       currentRoom.turnNumber !== room.turnNumber ||
       currentRoom.status !== room.status;
+
+    if (typeof room.serverNow === "number") {
+      serverClockOffset = room.serverNow - Date.now();
+    }
     currentRoom = room;
 
     if (turnChanged) {
@@ -218,11 +300,48 @@ export function createMultiplayerController({
       localRack = (room.myRack ?? []).map((t) => ({ ...t }));
     }
 
-    if (lastMove && lastMove.userId !== getProfile()?.id) {
-      onStatus(
-        `${lastMove.username} menyusun ${String(lastMove.word).toUpperCase()} (+${lastMove.points} poin).`,
-        false,
-      );
+    const me = getProfile();
+    let noticeMessage = null;
+    let noticeIsError = false;
+
+    if (room.lastNotice?.at && room.lastNotice.at !== lastNoticeAtSeen) {
+      lastNoticeAtSeen = room.lastNotice.at;
+      if (
+        room.lastNotice.type === "timeout" ||
+        room.lastNotice.type === "finished_timeout" ||
+        room.lastNotice.type === "pass" ||
+        room.lastNotice.type === "swap" ||
+        room.lastNotice.type === "finished_early"
+      ) {
+        noticeMessage = room.lastNotice.message;
+        noticeIsError = room.lastNotice.type === "timeout";
+      }
+    }
+
+    if (lastMove && lastMove.userId !== me?.id) {
+      noticeMessage = `${lastMove.username} menyusun ${String(lastMove.word).toUpperCase()} (+${lastMove.points} poin).`;
+      noticeIsError = false;
+    }
+
+    if (room.status === "PLAYING" && me && room.currentTurnUserId === me.id) {
+      const turnKey = `${room.code}:${room.turnNumber}`;
+      if (lastNotifiedTurnKey !== turnKey) {
+        lastNotifiedTurnKey = turnKey;
+        playTurnReminderSound(false);
+        const turnPrompt = "Giliranmu sekarang! Kamu punya 1 menit untuk menyusun kata.";
+        onStatus(noticeMessage ? `${noticeMessage} ${turnPrompt}` : turnPrompt, false);
+      } else if (noticeMessage) {
+        onStatus(noticeMessage, noticeIsError);
+      }
+    } else if (noticeMessage) {
+      onStatus(noticeMessage, noticeIsError);
+    }
+
+    if (
+      (lastMove && lastMove.userId === me?.id) ||
+      (prevStatus === "PLAYING" && room.status === "FINISHED")
+    ) {
+      onWalletUpdated(null);
     }
 
     renderRoom();
@@ -278,10 +397,15 @@ export function createMultiplayerController({
       socket.close();
       socket = null;
     }
+    stopCountdownTicker();
+    document.title = "WordGameBoard";
     currentRoom = null;
     localPlacements.clear();
     localRack = [];
     selectedRackIdx = null;
+    lastNotifiedTurnKey = null;
+    warnedUrgentTurnKey = null;
+    lastNoticeAtSeen = 0;
     const url = new URL(window.location.href);
     if (url.searchParams.has("room")) {
       url.searchParams.delete("room");
@@ -445,6 +569,13 @@ export function createMultiplayerController({
         }),
       });
       if (data.personalWallet) onWalletUpdated(data.personalWallet);
+      if (data.move) {
+        playCelebrationChime(true);
+        onStatus(
+          `${data.move.word.toUpperCase()} diterima! +${data.move.points} poin masuk ke akun pribadimu.`,
+          false,
+        );
+      }
       applyRoomState(data.room, data.move);
     } catch (error) {
       onStatus(error.message, true);
@@ -551,6 +682,9 @@ export function createMultiplayerController({
 
   function renderRoom() {
     if (!currentRoom) {
+      stopCountdownTicker();
+      if (els.turnBanner) els.turnBanner.hidden = true;
+      document.title = "WordGameBoard";
       els.lobbyView.hidden = false;
       els.roomView.hidden = true;
       return;
@@ -596,14 +730,16 @@ export function createMultiplayerController({
       els.turnLabel.textContent = "Pertandingan Selesai";
     }
 
+    startCountdownTicker();
     els.endEarlyBtn.hidden = !(isHost && currentRoom.status === "PLAYING");
 
     // Players list
     els.playersList.replaceChildren();
     currentRoom.players.forEach((p, idx) => {
+      const isActiveTurn = currentRoom.status === "PLAYING" && idx === currentRoom.turnIndex;
       const li = document.createElement("li");
       li.className = "mp-player-row";
-      if (currentRoom.status === "PLAYING" && idx === currentRoom.turnIndex) {
+      if (isActiveTurn) {
         li.classList.add("active-turn");
       }
 
@@ -617,6 +753,13 @@ export function createMultiplayerController({
       const nameText = document.createElement("span");
       nameText.textContent = p.id === me?.id ? `${p.username} (Kamu)` : p.username;
       nameRow.append(dot, nameText);
+
+      if (isActiveTurn) {
+        const turnTag = document.createElement("span");
+        turnTag.className = "active-turn-tag";
+        turnTag.textContent = "Giliran";
+        nameRow.append(turnTag);
+      }
 
       const meta = document.createElement("span");
       meta.className = "mp-player-meta tabular-nums";

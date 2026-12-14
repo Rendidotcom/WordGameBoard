@@ -44,4 +44,7 @@ export function finishRoomEarly(
   code: string,
   userId: string,
 ): { ok: boolean; error?: string };
+export function setRoomTimeoutBroadcast(
+  callback: ((code: string, notice?: unknown) => void) | null,
+): void;
 export function serializeRoomForUser(room: unknown, userId: string): unknown;

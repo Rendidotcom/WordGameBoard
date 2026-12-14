@@ -110,6 +110,18 @@ async function broadcastRoom(roomCode: string, lastMove: unknown = null) {
 
 app.locals.broadcastRoom = broadcastRoom;
 
+Promise.all([
+  import("../../api/_lib/supabase.js"),
+  import("../../api/_lib/rooms.js"),
+]).then(([{ enableDiskPersistence }, { setRoomTimeoutBroadcast }]) => {
+  enableDiskPersistence();
+  setRoomTimeoutBroadcast((code) => {
+    void broadcastRoom(code);
+  });
+}).catch((err) => {
+  console.error("Failed to initialize persistence/timeout hooks", err);
+});
+
 wss.on("connection", async (ws, req) => {
   try {
     const { getRequestUser } = await import("../../api/_lib/auth.js");

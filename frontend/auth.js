@@ -1,5 +1,6 @@
 export async function apiRequest(path, options = {}) {
   const response = await fetch(path, {
+    cache: "no-store",
     ...options,
     credentials: "same-origin",
     headers: {

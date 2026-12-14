@@ -3,6 +3,7 @@ import { setSessionCookies } from "./_lib/auth.js";
 import {
   getAuthenticatedClient,
   getOrCreateFallbackProfile,
+  getPlayerWallet,
   getSupabaseClient,
 } from "./_lib/supabase.js";
 
@@ -39,6 +40,8 @@ export default async function handler(req, res) {
     }
 
     const profile = profileRow ?? getOrCreateFallbackProfile(data.user);
+    const basePoints = typeof profileRow?.points === "number" ? profileRow.points : null;
+    const wallet = getPlayerWallet(data.user, basePoints);
 
     setSessionCookies(req, res, data.session);
 
@@ -48,7 +51,8 @@ export default async function handler(req, res) {
         id: data.user.id,
         email: data.user.email,
         username: profile.username,
-        points: profile.points,
+        points: wallet.totalPoints,
+        availablePoints: wallet.availablePoints,
       },
     });
   } catch (error) {

@@ -93,6 +93,7 @@ interface SocketMeta {
   user: { id: string; email?: string; user_metadata?: Record<string, unknown> };
   roomCode: string | null;
   isAlive: boolean;
+  missedPings: number;
 }
 
 const roomSubscribers = new Map<string, Set<SocketMeta>>();
@@ -147,10 +148,12 @@ wss.on("connection", async (ws, req) => {
       user: authenticated.user,
       roomCode: null,
       isAlive: true,
+      missedPings: 0,
     };
 
     ws.on("pong", () => {
       meta.isAlive = true;
+      meta.missedPings = 0;
     });
 
     const url = new URL(req.url ?? "/ws", `http://${req.headers.host || "localhost"}`);
@@ -203,6 +206,7 @@ wss.on("connection", async (ws, req) => {
 
         if (msg.type === "ping") {
           meta.isAlive = true;
+          meta.missedPings = 0;
           ws.send(JSON.stringify({ type: "pong" }));
           return;
         }
@@ -304,8 +308,13 @@ const heartbeatInterval = setInterval(() => {
   for (const subs of roomSubscribers.values()) {
     for (const meta of subs) {
       if (!meta.isAlive) {
-        meta.ws.terminate();
-        continue;
+        meta.missedPings += 1;
+        if (meta.missedPings >= 3) {
+          meta.ws.terminate();
+          continue;
+        }
+      } else {
+        meta.missedPings = 0;
       }
       meta.isAlive = false;
       if (meta.ws.readyState === WebSocket.OPEN) {
@@ -313,7 +322,7 @@ const heartbeatInterval = setInterval(() => {
       }
     }
   }
-}, 20_000);
+}, 25_000);
 heartbeatInterval.unref?.();
 
 server.listen(port, host, () => {

@@ -373,7 +373,41 @@ function getCandidate() {
     throw new Error("Tile baru harus sejajar dalam satu baris atau kolom.");
   }
 
+  const extractAxis = (useHorizontal) => {
+    const coordinate = useHorizontal
+      ? newIndexes.map((index) => index % BOARD_SIZE)
+      : newIndexes.map((index) => Math.floor(index / BOARD_SIZE));
+    const fixed = useHorizontal
+      ? [...rows][0]
+      : [...columns][0];
+    const min = Math.min(...coordinate);
+    const max = Math.max(...coordinate);
+
+    let start = min;
+    let end = max;
+    while (start > 0 && boardTiles.has(useHorizontal
+      ? fixed * BOARD_SIZE + start - 1
+      : (start - 1) * BOARD_SIZE + fixed)) start -= 1;
+    while (end < BOARD_SIZE - 1 && boardTiles.has(useHorizontal
+      ? fixed * BOARD_SIZE + end + 1
+      : (end + 1) * BOARD_SIZE + fixed)) end += 1;
+
+    const indexes = Array.from({ length: end - start + 1 }, (_, offset) =>
+      useHorizontal
+        ? fixed * BOARD_SIZE + start + offset
+        : (start + offset) * BOARD_SIZE + fixed,
+    );
+
+    if (indexes.some((index) => !boardTiles.has(index))) {
+      throw new Error("Susunan tile harus berjejer tanpa celah.");
+    }
+
+    const word = indexes.map((index) => boardTiles.get(index).letter).join("");
+    return { word, indexes };
+  };
+
   let horizontal = rows.size === 1;
+  let checkBothAxes = false;
   if (newIndexes.length === 1) {
     const idx = newIndexes[0];
     const r = Math.floor(idx / BOARD_SIZE);
@@ -386,38 +420,19 @@ function getCandidate() {
       (r < BOARD_SIZE - 1 && boardTiles.has((r + 1) * BOARD_SIZE + c));
     if (!hasHoriz && hasVert) {
       horizontal = false;
+    } else if (hasHoriz && hasVert) {
+      checkBothAxes = true;
     }
   }
-  const coordinate = horizontal
-    ? newIndexes.map((index) => index % BOARD_SIZE)
-    : newIndexes.map((index) => Math.floor(index / BOARD_SIZE));
-  const fixed = horizontal
-    ? [...rows][0]
-    : [...columns][0];
-  const min = Math.min(...coordinate);
-  const max = Math.max(...coordinate);
 
-  let start = min;
-  let end = max;
-  while (start > 0 && boardTiles.has(horizontal
-    ? fixed * BOARD_SIZE + start - 1
-    : (start - 1) * BOARD_SIZE + fixed)) start -= 1;
-  while (end < BOARD_SIZE - 1 && boardTiles.has(horizontal
-    ? fixed * BOARD_SIZE + end + 1
-    : (end + 1) * BOARD_SIZE + fixed)) end += 1;
-
-  const indexes = Array.from({ length: end - start + 1 }, (_, offset) =>
-    horizontal
-      ? fixed * BOARD_SIZE + start + offset
-      : (start + offset) * BOARD_SIZE + fixed,
-  );
-
-  if (indexes.some((index) => !boardTiles.has(index))) {
-    throw new Error("Susunan tile harus berjejer tanpa celah.");
+  const primary = extractAxis(horizontal);
+  if (checkBothAxes) {
+    const secondary = extractAxis(!horizontal);
+    if (secondary.word.length > primary.word.length) {
+      return secondary;
+    }
   }
-
-  const word = indexes.map((index) => boardTiles.get(index).letter).join("");
-  return { word, indexes };
+  return primary;
 }
 
 function updatePreview() {

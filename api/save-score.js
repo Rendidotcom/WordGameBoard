@@ -2,10 +2,15 @@ import { getRequestUser, getUserClient } from "./_lib/auth.js";
 import { normalizeLanguage, validateWordInDictionary } from "./_lib/dictionaries.js";
 import { calculateScrabblePoints, normalizeWord } from "./_lib/game.js";
 import { requireMethod, sendJson } from "./_lib/http.js";
-import { getPlayerWallet, recordFallbackMove } from "./_lib/supabase.js";
+import {
+  annotateSoloMoveMetadata,
+  getPlayerWallet,
+  recordFallbackMove,
+} from "./_lib/supabase.js";
 
 export default async function handler(req, res) {
   if (!requireMethod(req, res, "POST")) return res;
+  res.setHeader("Cache-Control", "no-store");
 
   const authenticated = await getRequestUser(req, res);
   if (!authenticated) {
@@ -35,6 +40,12 @@ export default async function handler(req, res) {
     });
 
     if (!error && data?.[0]) {
+      annotateSoloMoveMetadata(authenticated.user, {
+        moveId: data[0].move_id ?? null,
+        word: data[0].word,
+        points: data[0].points,
+        language: selectedLanguage,
+      });
       const wallet = getPlayerWallet(authenticated.user, data[0].total_points);
       return sendJson(res, 200, {
         word: data[0].word,

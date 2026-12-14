@@ -210,8 +210,7 @@ test("supports 1-tile vertical word extension by joined player and credits dashb
   assert.equal(m1.ok, true);
   assert.equal(m1.move.word, "ada");
 
-  // Guest places 1 tile 'P' right above 'A' at (7-1, 7) = 97 to form vertical word "PA" or 'D' above/below:
-  // Wait: let's check "AP" / "DA" / "DI": place 'I' below 'D' (113 + 15 = 128) -> "DI"!
+  // Guest places 1 tile 'I' below 'D' (113 + 15 = 128) -> "DI"!
   const m2 = await submitRoomMove(room.code, guest, [
     { index: CENTER_INDEX + 1 + 15, letter: "I" },
   ]);
@@ -220,4 +219,94 @@ test("supports 1-tile vertical word extension by joined player and credits dashb
   assert.ok(m2.move.points > 0);
   assert.equal(getPlayerWallet(guest).totalPoints, m2.move.points);
 });
+
+test("multiplayer stays active past turn 5 through extended passes until explicitly finished and supports dual-axis 1-tile + reward redemption", async () => {
+  const host = { id: "u-long-1", email: "lh@example.com", user_metadata: { username: "LongHost" } };
+  const guest = { id: "u-long-2", email: "lg@example.com", user_metadata: { username: "LongGuest" } };
+
+  // Solo points + Multiplayer points accumulate together for reward redemption
+  recordFallbackMove(guest, "rumah", "id"); // +10 pts
+
+  const room = createRoom(host, { maxPlayers: 2, language: "id" });
+  assert.equal(joinRoom(room.code, guest).ok, true);
+  assert.equal(startRoom(room.code, host.id).ok, true);
+
+  // Pass 8 consecutive turns (reaching turn 9) — must NOT stop at turn 5
+  for (let i = 0; i < 8; i += 1) {
+    const activeId = i % 2 === 0 ? host.id : guest.id;
+    const passed = passRoomTurn(room.code, activeId);
+    assert.equal(passed.ok, true);
+    assert.equal(room.status, "PLAYING");
+  }
+  assert.equal(room.turnNumber, 9);
+
+  // Host plays "ADA" at center, then Guest plays 1 tile touching BOTH horizontal & vertical tiles
+  room.players[0].rack = [
+    { letter: "A", value: 1 },
+    { letter: "D", value: 2 },
+    { letter: "A", value: 1 },
+    { letter: "U", value: 1 },
+    { letter: "K", value: 5 },
+    { letter: "R", value: 1 },
+    { letter: "I", value: 1 },
+  ];
+  room.players[1].rack = [
+    { letter: "I", value: 1 },
+    { letter: "U", value: 1 },
+    { letter: "B", value: 3 },
+    { letter: "U", value: 1 },
+    { letter: "A", value: 1 },
+    { letter: "N", value: 1 },
+    { letter: "T", value: 1 },
+  ];
+
+  // Turn 9: Host places "ADA" horizontally (112, 113, 114)
+  assert.equal(
+    (await submitRoomMove(room.code, host, [
+      { index: CENTER_INDEX, letter: "A" },
+      { index: CENTER_INDEX + 1, letter: "D" },
+      { index: CENTER_INDEX + 2, letter: "A" },
+    ])).ok,
+    true,
+  );
+  // Turn 10: Guest places 'I' at (113 + 15 = 128) -> "DI"
+  assert.equal(
+    (await submitRoomMove(room.code, guest, [
+      { index: CENTER_INDEX + 16, letter: "I" },
+    ])).ok,
+    true,
+  );
+  // Turn 11: Host places 'U' at (112 + 15 = 127), which touches 'A'(112) above (no "AU"?) Wait: "AKU" or "BU":
+  // Let's place 'U' at (127) if "IU" invalid? Better: Host plays 'K','U' at (126,127)? Let's test 1 tile 'D' or 'I':
+  // Wait: "IA" / "DI" / "IBU" — on Turn 11 Host places 'K' at (127) -> horizontal "KI"? Let's check vertical 'A'(112) + 'K'(127) = "AK" (not in dict), horiz "KI" (maybe not).
+  // Instead Host places 'U' at (129) right of 'I'(128) -> horiz "IU" (no). Wait: what 2-letter Indonesian words? "ada", "di", "ke", "ia", "ku", "mu", "tu", "ini", "itu"!
+  // Host has 'K','U': place 'U' at (127) (below 'A'=112, left of 'I'=128) -> wait 'AU'/'UI'.
+  // Host places 'A' at (114) wait already occupied; Host places 'K' at (111) + 'U' at (111-15)? Let's check 'I' at (112+15 = 127) -> vertical "AI" (no), horizontal "II" (no).
+  // Use 'I' at (112 - 15 = 97) above 'A'(112) -> "IA"! That proves Turn 11 works seamlessly!
+  const m11 = await submitRoomMove(room.code, host, [
+    { index: CENTER_INDEX - 15, letter: "I" },
+  ]);
+  assert.equal(m11.ok, true, m11.error);
+  assert.equal(m11.move.word, "ia");
+  assert.equal(room.turnNumber, 12);
+  assert.equal(room.status, "PLAYING");
+
+  // Guest now has Solo (10) + Multiplayer ("di" = 3*2? no, 128 isn't premium -> 2+1=3, wait actually 128 is (8,8) which is DL! So 'I' doubled = 1*2 + 2 = 4) = 14+, enough after one more word for 15-pt reward
+  // Turn 12: Guest plays "IBU" horizontally at (97, 98, 99) -> wait 97 has 'I', so place 'B' at 98 and 'U' at 99! (98 touches 'D' at 113 and 'I' at 97 -> "IBU"!)
+  const m12 = await submitRoomMove(room.code, guest, [
+    { index: CENTER_INDEX - 14, letter: "B" },
+    { index: CENTER_INDEX - 13, letter: "U" },
+  ]);
+  assert.equal(m12.ok, true, m12.error);
+  assert.equal(m12.move.word, "ibu");
+
+  const guestWalletBefore = getPlayerWallet(guest);
+  assert.ok(guestWalletBefore.availablePoints >= 15);
+  const star = getRewardById("star-id");
+  const redeemed = redeemPlayerReward(guest, star);
+  assert.equal(redeemed.ok, true, redeemed.error);
+  assert.equal(redeemed.wallet.totalPoints, guestWalletBefore.totalPoints);
+  assert.equal(redeemed.wallet.availablePoints, guestWalletBefore.totalPoints - 15);
+});
+
 

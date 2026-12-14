@@ -12,6 +12,7 @@ export const BOARD_SIZE = 15;
 export const CENTER_INDEX = Math.floor(BOARD_SIZE / 2) * BOARD_SIZE + Math.floor(BOARD_SIZE / 2);
 export const RACK_SIZE = 7;
 export const TURN_DURATION_MS = 60_000;
+export const MAX_CONSECUTIVE_PASSES_PER_PLAYER = 10;
 
 let onRoomTimeoutBroadcast = null;
 export function setRoomTimeoutBroadcast(callback) {
@@ -237,7 +238,8 @@ function handleTurnTimeout(code, expectedTurnNumber) {
   const skippedPlayer = room.players[room.turnIndex];
   room.consecutivePasses += 1;
 
-  if (room.consecutivePasses >= room.players.length * 2) {
+  const maxPasses = Math.max(20, room.players.length * MAX_CONSECUTIVE_PASSES_PER_PLAYER);
+  if (room.consecutivePasses >= maxPasses) {
     finalizeRoom(room);
     room.lastNotice = {
       type: "finished_timeout",
@@ -431,7 +433,37 @@ export async function submitRoomMove(code, user, placements) {
     });
   }
 
+  const extractSpan = (useHorizontal) => {
+    const coords = normalizedPlacements.map((p) =>
+      useHorizontal ? p.index % BOARD_SIZE : Math.floor(p.index / BOARD_SIZE),
+    );
+    const fixed = useHorizontal ? [...rows][0] : [...cols][0];
+    let start = Math.min(...coords);
+    let end = Math.max(...coords);
+
+    while (
+      start > 0 &&
+      tempBoard.has(useHorizontal ? fixed * BOARD_SIZE + start - 1 : (start - 1) * BOARD_SIZE + fixed)
+    ) {
+      start -= 1;
+    }
+    while (
+      end < BOARD_SIZE - 1 &&
+      tempBoard.has(useHorizontal ? fixed * BOARD_SIZE + end + 1 : (end + 1) * BOARD_SIZE + fixed)
+    ) {
+      end += 1;
+    }
+
+    const spanIndexes = Array.from({ length: end - start + 1 }, (_, offset) =>
+      useHorizontal ? fixed * BOARD_SIZE + start + offset : (start + offset) * BOARD_SIZE + fixed,
+    );
+    const hasGap = spanIndexes.some((idx) => !tempBoard.has(idx));
+    const spanWord = hasGap ? "" : spanIndexes.map((idx) => tempBoard.get(idx).letter).join("");
+    return { spanIndexes, hasGap, spanWord };
+  };
+
   let horizontal = rows.size === 1;
+  let tryBothAxes = false;
   if (normalizedPlacements.length === 1) {
     const idx = normalizedPlacements[0].index;
     const r = Math.floor(idx / BOARD_SIZE);
@@ -444,42 +476,31 @@ export async function submitRoomMove(code, user, placements) {
       (r < BOARD_SIZE - 1 && tempBoard.has((r + 1) * BOARD_SIZE + c));
     if (!hasHoriz && hasVert) {
       horizontal = false;
+    } else if (hasHoriz && hasVert) {
+      tryBothAxes = true;
     }
   }
-  const coords = normalizedPlacements.map((p) =>
-    horizontal ? p.index % BOARD_SIZE : Math.floor(p.index / BOARD_SIZE),
-  );
-  const fixed = horizontal ? [...rows][0] : [...cols][0];
-  let start = Math.min(...coords);
-  let end = Math.max(...coords);
 
-  while (
-    start > 0 &&
-    tempBoard.has(horizontal ? fixed * BOARD_SIZE + start - 1 : (start - 1) * BOARD_SIZE + fixed)
-  ) {
-    start -= 1;
-  }
-  while (
-    end < BOARD_SIZE - 1 &&
-    tempBoard.has(horizontal ? fixed * BOARD_SIZE + end + 1 : (end + 1) * BOARD_SIZE + fixed)
-  ) {
-    end += 1;
-  }
-
-  const lineIndexes = Array.from({ length: end - start + 1 }, (_, offset) =>
-    horizontal ? fixed * BOARD_SIZE + start + offset : (start + offset) * BOARD_SIZE + fixed,
-  );
-
-  if (lineIndexes.some((idx) => !tempBoard.has(idx))) {
+  let { spanIndexes: lineIndexes, hasGap, spanWord: word } = extractSpan(horizontal);
+  if (hasGap) {
     return { ok: false, error: "Susunan tile harus berjejer tanpa celah" };
   }
-
-  const word = lineIndexes.map((idx) => tempBoard.get(idx).letter).join("");
   if (word.length < 2 || word.length > 15) {
     return { ok: false, error: "Kata harus terdiri dari 2 sampai 15 huruf" };
   }
 
-  const validation = await validateWordInDictionary(word, room.language);
+  let validation = await validateWordInDictionary(word, room.language);
+  if (!validation.valid && tryBothAxes) {
+    const alt = extractSpan(!horizontal);
+    if (!alt.hasGap && alt.spanWord.length >= 2 && alt.spanWord.length <= 15) {
+      const altValidation = await validateWordInDictionary(alt.spanWord, room.language);
+      if (altValidation.valid) {
+        lineIndexes = alt.spanIndexes;
+        word = alt.spanWord;
+        validation = altValidation;
+      }
+    }
+  }
   if (!validation.valid) {
     return { ok: false, error: validation.error };
   }
@@ -570,7 +591,8 @@ export function passRoomTurn(code, userId) {
   }
 
   room.consecutivePasses += 1;
-  if (room.consecutivePasses >= room.players.length * 2) {
+  const maxPasses = Math.max(20, room.players.length * MAX_CONSECUTIVE_PASSES_PER_PLAYER);
+  if (room.consecutivePasses >= maxPasses) {
     finalizeRoom(room);
     room.lastNotice = {
       type: "finished_pass",
@@ -686,7 +708,7 @@ export function serializeRoomForUser(room, userId) {
       connected: p.connected,
     })),
     myRack: me ? me.rack.map((t) => ({ ...t })) : [],
-    moves: room.moves.slice(0, 25),
+    moves: room.moves.slice(0, 100),
     winnerIds: room.winnerIds,
   };
 }

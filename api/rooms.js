@@ -14,6 +14,7 @@ import {
 } from "./_lib/rooms.js";
 
 export default async function handler(req, res) {
+  res.setHeader("Cache-Control", "no-store");
   if (req.method === "GET") {
     if (!requireMethod(req, res, "GET")) return res;
     const authenticated = await getRequestUser(req, res);

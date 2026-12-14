@@ -51,6 +51,7 @@ export function createMultiplayerController({
   let warnedUrgentTurnKey = null;
   let lastNotifiedTurnKey = null;
   let lastNoticeAtSeen = 0;
+  let isMutating = false;
 
   const els = {
     lobbyView: document.getElementById("mp-lobby-view"),
@@ -162,14 +163,17 @@ export function createMultiplayerController({
     const playerSig = (room.players ?? [])
       .map((p) => `${p.id}:${p.score}:${p.rackCount}:${p.connected ? 1 : 0}`)
       .join(",");
+    const rackSig = (room.myRack ?? []).map((t) => t.letter).join("");
     return [
       room.code,
       room.status,
       room.turnNumber,
       room.turnIndex,
+      room.bagCount,
       room.currentTurnUserId,
       room.moves?.[0]?.id ?? "",
       room.lastNotice?.at ?? 0,
+      rackSig,
       playerSig,
     ].join("|");
   }
@@ -195,8 +199,8 @@ export function createMultiplayerController({
       }
       ticks += 1;
       const wsOpen = socket && socket.readyState === WebSocket.OPEN;
-      // Poll every 1.2s when WS isn't open, or every 3.6s as a safety sync when WS is open
-      if (wsOpen && ticks % 3 !== 0) return;
+      // Poll every 1s when WS isn't open, or every 2s as a safety sync when WS is open
+      if (wsOpen && ticks % 2 !== 0) return;
       try {
         const data = await apiRequest(`/api/rooms?code=${encodeURIComponent(code)}`);
         if (data?.room && getRoomSignature(data.room) !== lastSyncedRoomSig) {
@@ -205,7 +209,7 @@ export function createMultiplayerController({
       } catch {
         // Ignore transient poll errors
       }
-    }, 1200);
+    }, 1000);
   }
 
   function connectSocket(code) {
@@ -279,14 +283,6 @@ export function createMultiplayerController({
         }, 1500);
       }
     });
-  }
-
-  function sendWs(payload) {
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify(payload));
-      return true;
-    }
-    return false;
   }
 
   function formatCountdown(ms) {
@@ -590,7 +586,42 @@ export function createMultiplayerController({
       combined.set(idx, tile);
     }
 
+    const extractAxis = (useHorizontal) => {
+      const coords = newIndexes.map((idx) =>
+        useHorizontal ? idx % BOARD_SIZE : Math.floor(idx / BOARD_SIZE),
+      );
+      const fixed = useHorizontal ? [...rows][0] : [...cols][0];
+      let start = Math.min(...coords);
+      let end = Math.max(...coords);
+
+      while (
+        start > 0 &&
+        combined.has(useHorizontal ? fixed * BOARD_SIZE + start - 1 : (start - 1) * BOARD_SIZE + fixed)
+      ) {
+        start -= 1;
+      }
+      while (
+        end < BOARD_SIZE - 1 &&
+        combined.has(useHorizontal ? fixed * BOARD_SIZE + end + 1 : (end + 1) * BOARD_SIZE + fixed)
+      ) {
+        end += 1;
+      }
+
+      const indexes = Array.from({ length: end - start + 1 }, (_, offset) =>
+        useHorizontal ? fixed * BOARD_SIZE + start + offset : (start + offset) * BOARD_SIZE + fixed,
+      );
+
+      if (indexes.some((idx) => !combined.has(idx))) {
+        throw new Error("Susunan tile harus berjejer tanpa celah.");
+      }
+
+      const word = indexes.map((idx) => combined.get(idx).letter).join("");
+      const basePoints = indexes.reduce((sum, idx) => sum + combined.get(idx).value, 0);
+      return { word, basePoints };
+    };
+
     let horizontal = rows.size === 1;
+    let checkBothAxes = false;
     if (newIndexes.length === 1) {
       const idx = newIndexes[0];
       const r = Math.floor(idx / BOARD_SIZE);
@@ -603,39 +634,19 @@ export function createMultiplayerController({
         (r < BOARD_SIZE - 1 && combined.has((r + 1) * BOARD_SIZE + c));
       if (!hasHoriz && hasVert) {
         horizontal = false;
+      } else if (hasHoriz && hasVert) {
+        checkBothAxes = true;
       }
     }
-    const coords = newIndexes.map((idx) =>
-      horizontal ? idx % BOARD_SIZE : Math.floor(idx / BOARD_SIZE),
-    );
-    const fixed = horizontal ? [...rows][0] : [...cols][0];
-    let start = Math.min(...coords);
-    let end = Math.max(...coords);
 
-    while (
-      start > 0 &&
-      combined.has(horizontal ? fixed * BOARD_SIZE + start - 1 : (start - 1) * BOARD_SIZE + fixed)
-    ) {
-      start -= 1;
+    const primary = extractAxis(horizontal);
+    if (checkBothAxes) {
+      const secondary = extractAxis(!horizontal);
+      if (secondary.word.length > primary.word.length) {
+        return secondary;
+      }
     }
-    while (
-      end < BOARD_SIZE - 1 &&
-      combined.has(horizontal ? fixed * BOARD_SIZE + end + 1 : (end + 1) * BOARD_SIZE + fixed)
-    ) {
-      end += 1;
-    }
-
-    const indexes = Array.from({ length: end - start + 1 }, (_, offset) =>
-      horizontal ? fixed * BOARD_SIZE + start + offset : (start + offset) * BOARD_SIZE + fixed,
-    );
-
-    if (indexes.some((idx) => !combined.has(idx))) {
-      throw new Error("Susunan tile harus berjejer tanpa celah.");
-    }
-
-    const word = indexes.map((idx) => combined.get(idx).letter).join("");
-    const basePoints = indexes.reduce((sum, idx) => sum + combined.get(idx).value, 0);
-    return { word, basePoints };
+    return primary;
   }
 
   function clearPlacements() {
@@ -648,6 +659,7 @@ export function createMultiplayerController({
   }
 
   async function submitWord() {
+    if (isMutating || !currentRoom) return;
     try {
       const candidate = getCandidate();
       if (!candidate || candidate.word.length < 2) {
@@ -663,10 +675,9 @@ export function createMultiplayerController({
       letter: tile.letter,
     }));
 
-    if (sendWs({ type: "word:submit", placements })) {
-      return;
-    }
-
+    isMutating = true;
+    els.submitBtn.disabled = true;
+    els.submitBtn.textContent = "Mengirim...";
     try {
       const data = await apiRequest("/api/rooms", {
         method: "POST",
@@ -677,6 +688,7 @@ export function createMultiplayerController({
         }),
       });
       if (data.personalWallet) onWalletUpdated(data.personalWallet);
+      applyRoomState(data.room, data.move);
       if (data.move) {
         playCelebrationChime(true);
         onStatus(
@@ -684,15 +696,18 @@ export function createMultiplayerController({
           false,
         );
       }
-      applyRoomState(data.room, data.move);
     } catch (error) {
       onStatus(error.message, true);
+      els.submitBtn.disabled = !isMyTurn();
+    } finally {
+      isMutating = false;
+      els.submitBtn.textContent = "Kirim Kata";
     }
   }
 
-  async function roomAction(action, wsType) {
-    if (!currentRoom) return;
-    if (sendWs({ type: wsType })) return;
+  async function roomAction(action, _wsType) {
+    if (!currentRoom || isMutating) return;
+    isMutating = true;
     try {
       const data = await apiRequest("/api/rooms", {
         method: "POST",
@@ -701,6 +716,8 @@ export function createMultiplayerController({
       applyRoomState(data.room);
     } catch (error) {
       onStatus(error.message, true);
+    } finally {
+      isMutating = false;
     }
   }
 

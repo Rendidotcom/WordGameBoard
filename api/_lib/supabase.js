@@ -214,6 +214,7 @@ function createMockClient(accessToken = null) {
         if (!p_user_id || p_user_id !== session.user.id) {
           return { data: null, error: new Error("Unauthorized") };
         }
+        getOrCreateFallbackProfile(session.user);
         const profile = mockStore.profiles.get(p_user_id);
         if (!profile) {
           return { data: null, error: new Error("Profile not found") };
@@ -222,11 +223,13 @@ function createMockClient(accessToken = null) {
         const normalized = normalizeWord(p_word);
         const addedPoints = calculateScrabblePoints(normalized);
         profile.points += addedPoints;
+        const moveId = crypto.randomUUID();
         mockStore.moves.push({
-          id: crypto.randomUUID(),
+          id: moveId,
           user_id: p_user_id,
           word: normalized,
           points: addedPoints,
+          mode: "solo",
           created_at: new Date().toISOString(),
         });
         const extras = getOrCreateExtras(p_user_id);
@@ -236,6 +239,7 @@ function createMockClient(accessToken = null) {
         return {
           data: [
             {
+              move_id: moveId,
               word: normalized,
               points: addedPoints,
               total_points: profile.points,
@@ -607,6 +611,35 @@ export function creditMultiplayerPoints(user, { word, points, language = "id", r
     move,
     wallet: getPlayerWallet(user),
   };
+}
+
+export function annotateSoloMoveMetadata(user, { moveId = null, word, points, language = "id" }) {
+  const normalized = normalizeWord(word);
+  const existing = moveId
+    ? mockStore.moves.find((m) => m.id === moveId && m.user_id === user.id)
+    : [...mockStore.moves]
+        .reverse()
+        .find((m) => m.user_id === user.id && m.word === normalized && !m.language);
+  if (existing) {
+    existing.language = language;
+    existing.mode = "solo";
+  } else {
+    const extras = getOrCreateExtras(user.id);
+    const id = moveId || crypto.randomUUID();
+    if (!extras.recentMoves.some((m) => m.id === id)) {
+      extras.recentMoves.push({
+        id,
+        user_id: user.id,
+        word: normalized,
+        points: Math.max(1, Math.round(points || calculateScrabblePoints(normalized))),
+        language,
+        mode: "solo",
+        room_code: null,
+        created_at: new Date().toISOString(),
+      });
+    }
+  }
+  persistToDisk();
 }
 
 export function redeemPlayerReward(user, reward, basePoints = null) {

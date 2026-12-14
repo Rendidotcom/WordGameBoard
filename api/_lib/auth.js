@@ -24,7 +24,7 @@ function cookie(name, value, options = {}) {
     `${name}=${encodeURIComponent(value)}`,
     "Path=/",
     "HttpOnly",
-    "SameSite=Lax",
+    options.secure ? "SameSite=None" : "SameSite=Lax",
   ];
   if (options.maxAge !== undefined) parts.push(`Max-Age=${options.maxAge}`);
   if (options.secure) parts.push("Secure");

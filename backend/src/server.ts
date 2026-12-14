@@ -7,9 +7,11 @@ import cors from "cors";
 import dotenv from "dotenv";
 import { fileURLToPath } from "node:url";
 
+dotenv.config({ path: fileURLToPath(new URL("../../.env", import.meta.url)) });
 dotenv.config({ path: fileURLToPath(new URL("../.env", import.meta.url)) });
 
-const port = Number(process.env.PORT) || 3000;
+const port = 3000;
+const host = "0.0.0.0";
 const app = express();
 
 app.use(cors());
@@ -42,6 +44,9 @@ app.post("/api/logout", (req, res, next) =>
 app.get("/api/profile", (req, res, next) =>
   runApi("../../api/profile.js", req, res, next),
 );
+app.get("/api/user", (req, res, next) =>
+  runApi("../../api/user.js", req, res, next),
+);
 app.post("/api/save-score", (req, res, next) =>
   runApi("../../api/save-score.js", req, res, next),
 );
@@ -62,6 +67,6 @@ app.use(
   },
 );
 
-app.listen(port, () => {
-  console.log(`Server running at http://localhost:${port}`);
+app.listen(port, host, () => {
+  console.log(`Server running at http://${host}:${port}`);
 });

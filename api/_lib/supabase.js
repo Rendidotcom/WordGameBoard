@@ -1,27 +1,403 @@
 import { createClient } from "@supabase/supabase-js";
+import crypto from "node:crypto";
+import { calculateScrabblePoints, normalizeWord } from "./game.js";
 
-let client;
+// In-memory fallback store used when Supabase env vars are not configured
+const mockStore = {
+  usersByEmail: new Map(),
+  usersById: new Map(),
+  sessionsByAccessToken: new Map(),
+  sessionsByRefreshToken: new Map(),
+  profiles: new Map(),
+  moves: [],
+};
+
+function hashPassword(password) {
+  return crypto.createHash("sha256").update(password).digest("hex");
+}
+
+function createMockSession(user) {
+  const accessToken = `mock_access_${crypto.randomUUID()}`;
+  const refreshToken = `mock_refresh_${crypto.randomUUID()}`;
+  const session = {
+    access_token: accessToken,
+    refresh_token: refreshToken,
+    expires_in: 3600,
+    user: { id: user.id, email: user.email },
+  };
+  mockStore.sessionsByAccessToken.set(accessToken, session);
+  mockStore.sessionsByRefreshToken.set(refreshToken, session);
+  return session;
+}
+
+function createMockQuery(tableName, accessToken) {
+  const filters = [];
+  let orderConfig = null;
+  let limitCount = null;
+
+  const builder = {
+    select() {
+      return builder;
+    },
+    eq(column, value) {
+      filters.push((row) => row[column] === value);
+      return builder;
+    },
+    order(column, options = {}) {
+      orderConfig = { column, ascending: options.ascending !== false };
+      return builder;
+    },
+    limit(count) {
+      limitCount = count;
+      return builder;
+    },
+    async maybeSingle() {
+      const result = await execute();
+      return { data: result.data[0] ?? null, error: null };
+    },
+    async single() {
+      const result = await execute();
+      if (!result.data[0]) {
+        return { data: null, error: new Error("Row not found") };
+      }
+      return { data: result.data[0], error: null };
+    },
+    then(resolve, reject) {
+      return execute().then(resolve, reject);
+    },
+  };
+
+  async function execute() {
+    const session = accessToken
+      ? mockStore.sessionsByAccessToken.get(accessToken)
+      : null;
+    if (!session) {
+      return { data: [], error: new Error("Unauthorized") };
+    }
+
+    let rows = [];
+    if (tableName === "profiles") {
+      rows = [...mockStore.profiles.values()].filter(
+        (profile) => profile.id === session.user.id,
+      );
+    } else if (tableName === "game_moves") {
+      rows = mockStore.moves.filter(
+        (move) => move.user_id === session.user.id,
+      );
+    }
+
+    for (const predicate of filters) {
+      rows = rows.filter(predicate);
+    }
+
+    if (orderConfig) {
+      const { column, ascending } = orderConfig;
+      rows = [...rows].sort((a, b) => {
+        if (a[column] === b[column]) return 0;
+        const cmp = a[column] < b[column] ? -1 : 1;
+        return ascending ? cmp : -cmp;
+      });
+    }
+
+    if (typeof limitCount === "number") {
+      rows = rows.slice(0, limitCount);
+    }
+
+    return { data: rows.map((row) => ({ ...row })), error: null };
+  }
+
+  return builder;
+}
+
+function createMockClient(accessToken = null) {
+  return {
+    auth: {
+      async signUp({ email, password, options }) {
+        const normalizedEmail = email.trim().toLowerCase();
+        if (mockStore.usersByEmail.has(normalizedEmail)) {
+          return {
+            data: { user: null, session: null },
+            error: new Error("User already registered"),
+          };
+        }
+
+        const id = crypto.randomUUID();
+        const username =
+          options?.data?.username?.trim() || normalizedEmail.split("@")[0] || "Player";
+        const userRecord = {
+          id,
+          email: normalizedEmail,
+          passwordHash: hashPassword(password),
+        };
+        mockStore.usersByEmail.set(normalizedEmail, userRecord);
+        mockStore.usersById.set(id, userRecord);
+        mockStore.profiles.set(id, {
+          id,
+          username,
+          points: 0,
+        });
+
+        const session = createMockSession(userRecord);
+        return {
+          data: {
+            user: { id, email: normalizedEmail },
+            session,
+          },
+          error: null,
+        };
+      },
+
+      async signInWithPassword({ email, password }) {
+        const normalizedEmail = email.trim().toLowerCase();
+        const userRecord = mockStore.usersByEmail.get(normalizedEmail);
+        if (!userRecord || userRecord.passwordHash !== hashPassword(password)) {
+          return {
+            data: { user: null, session: null },
+            error: new Error("Invalid login credentials"),
+          };
+        }
+
+        const session = createMockSession(userRecord);
+        return {
+          data: {
+            user: { id: userRecord.id, email: userRecord.email },
+            session,
+          },
+          error: null,
+        };
+      },
+
+      async getUser(token) {
+        const session = mockStore.sessionsByAccessToken.get(token);
+        if (!session) {
+          return { data: { user: null }, error: new Error("Invalid session") };
+        }
+        return { data: { user: session.user }, error: null };
+      },
+
+      async refreshSession({ refresh_token }) {
+        const existing = mockStore.sessionsByRefreshToken.get(refresh_token);
+        if (!existing) {
+          return {
+            data: { user: null, session: null },
+            error: new Error("Invalid refresh token"),
+          };
+        }
+        const session = createMockSession(existing.user);
+        return {
+          data: { user: session.user, session },
+          error: null,
+        };
+      },
+    },
+
+    from(tableName) {
+      return createMockQuery(tableName, accessToken);
+    },
+
+    async rpc(fnName, params) {
+      const session = accessToken
+        ? mockStore.sessionsByAccessToken.get(accessToken)
+        : null;
+      if (!session) {
+        return { data: null, error: new Error("Unauthorized") };
+      }
+
+      if (fnName === "submit_word") {
+        const { p_user_id, p_word } = params ?? {};
+        if (!p_user_id || p_user_id !== session.user.id) {
+          return { data: null, error: new Error("Unauthorized") };
+        }
+        const profile = mockStore.profiles.get(p_user_id);
+        if (!profile) {
+          return { data: null, error: new Error("Profile not found") };
+        }
+
+        const normalized = normalizeWord(p_word);
+        const addedPoints = calculateScrabblePoints(normalized);
+        profile.points += addedPoints;
+        mockStore.moves.push({
+          id: crypto.randomUUID(),
+          user_id: p_user_id,
+          word: normalized,
+          points: addedPoints,
+          created_at: new Date().toISOString(),
+        });
+
+        return {
+          data: [
+            {
+              word: normalized,
+              points: addedPoints,
+              total_points: profile.points,
+            },
+          ],
+          error: null,
+        };
+      }
+
+      return { data: null, error: new Error(`Unknown RPC function: ${fnName}`) };
+    },
+  };
+}
+
+let realClient;
+let mockClientInstance;
+let supabaseUnavailable = false;
+
+function isNetworkFailure(error) {
+  if (!error) return false;
+  const name = String(error.name ?? "");
+  const message = String(error.message ?? "");
+  return (
+    name === "AuthRetryableFetchError" ||
+    message.includes("fetch failed") ||
+    message.includes("ECONNREFUSED") ||
+    message.includes("ENOTFOUND")
+  );
+}
+
+function getMockClientSingleton() {
+  mockClientInstance ??= createMockClient();
+  return mockClientInstance;
+}
+
+function wrapSupabaseClient(supabase) {
+  const mock = getMockClientSingleton();
+
+  return {
+    auth: {
+      async signUp(args) {
+        if (supabaseUnavailable) return mock.auth.signUp(args);
+        try {
+          const result = await supabase.auth.signUp(args);
+          if (isNetworkFailure(result.error)) {
+            console.warn("[AI Studio] Supabase unreachable — using in-memory mock store");
+            supabaseUnavailable = true;
+            return mock.auth.signUp(args);
+          }
+          return result;
+        } catch (error) {
+          if (isNetworkFailure(error)) {
+            console.warn("[AI Studio] Supabase unreachable — using in-memory mock store");
+            supabaseUnavailable = true;
+            return mock.auth.signUp(args);
+          }
+          throw error;
+        }
+      },
+
+      async signInWithPassword(args) {
+        if (supabaseUnavailable) return mock.auth.signInWithPassword(args);
+        try {
+          const result = await supabase.auth.signInWithPassword(args);
+          if (isNetworkFailure(result.error)) {
+            console.warn("[AI Studio] Supabase unreachable — using in-memory mock store");
+            supabaseUnavailable = true;
+            return mock.auth.signInWithPassword(args);
+          }
+          return result;
+        } catch (error) {
+          if (isNetworkFailure(error)) {
+            console.warn("[AI Studio] Supabase unreachable — using in-memory mock store");
+            supabaseUnavailable = true;
+            return mock.auth.signInWithPassword(args);
+          }
+          throw error;
+        }
+      },
+
+      async getUser(token) {
+        if (supabaseUnavailable || String(token ?? "").startsWith("mock_access_")) {
+          return mock.auth.getUser(token);
+        }
+        try {
+          const result = await supabase.auth.getUser(token);
+          if (isNetworkFailure(result.error)) {
+            supabaseUnavailable = true;
+            return mock.auth.getUser(token);
+          }
+          return result;
+        } catch (error) {
+          if (isNetworkFailure(error)) {
+            supabaseUnavailable = true;
+            return mock.auth.getUser(token);
+          }
+          throw error;
+        }
+      },
+
+      async refreshSession(args) {
+        if (
+          supabaseUnavailable ||
+          String(args?.refresh_token ?? "").startsWith("mock_refresh_")
+        ) {
+          return mock.auth.refreshSession(args);
+        }
+        try {
+          const result = await supabase.auth.refreshSession(args);
+          if (isNetworkFailure(result.error)) {
+            supabaseUnavailable = true;
+            return mock.auth.refreshSession(args);
+          }
+          return result;
+        } catch (error) {
+          if (isNetworkFailure(error)) {
+            supabaseUnavailable = true;
+            return mock.auth.refreshSession(args);
+          }
+          throw error;
+        }
+      },
+    },
+
+    from(tableName) {
+      return supabase.from(tableName);
+    },
+
+    rpc(fnName, params) {
+      return supabase.rpc(fnName, params);
+    },
+  };
+}
 
 function getConfiguration() {
   const url = process.env.SUPABASE_URL;
   const anonKey = process.env.SUPABASE_ANON_KEY;
 
   if (!url || !anonKey) {
-    throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY must be configured");
+    return null;
   }
 
   return { url, anonKey };
 }
 
 export function getSupabaseClient() {
-  const { url, anonKey } = getConfiguration();
-  client ??= createClient(url, anonKey);
-  return client;
+  const config = getConfiguration();
+  if (!config || supabaseUnavailable) {
+    if (!mockClientInstance) {
+      console.warn(
+        "[AI Studio] SUPABASE_URL / SUPABASE_ANON_KEY not available — using in-memory mock store",
+      );
+    }
+    return getMockClientSingleton();
+  }
+  if (!realClient) {
+    realClient = wrapSupabaseClient(createClient(config.url, config.anonKey));
+  }
+  return realClient;
 }
 
 export function getAuthenticatedClient(accessToken) {
-  const { url, anonKey } = getConfiguration();
-  return createClient(url, anonKey, {
+  const config = getConfiguration();
+  if (
+    !config ||
+    supabaseUnavailable ||
+    String(accessToken ?? "").startsWith("mock_access_")
+  ) {
+    return createMockClient(accessToken);
+  }
+  return createClient(config.url, config.anonKey, {
     global: {
       headers: {
         Authorization: `Bearer ${accessToken}`,

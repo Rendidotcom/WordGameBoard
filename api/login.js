@@ -1,4 +1,5 @@
 import { isNonEmptyString, requireMethod, sendJson } from "./_lib/http.js";
+import { setSessionCookies } from "./_lib/auth.js";
 import {
   getAuthenticatedClient,
   getSupabaseClient,
@@ -27,7 +28,7 @@ export default async function handler(req, res) {
 
     const authenticated = getAuthenticatedClient(data.session.access_token);
     const { data: profile, error: profileError } = await authenticated
-      .from("ProfileScores")
+      .from("profiles")
       .select("id, username, points")
       .eq("id", data.user.id)
       .maybeSingle();
@@ -36,31 +37,19 @@ export default async function handler(req, res) {
       return sendJson(res, 500, { error: "Unable to load user profile" });
     }
 
-    const username =
-      profile?.username ??
-      data.user.user_metadata.username ??
-      data.user.email ??
-      "Player";
-
     if (!profile) {
-      const { error: insertError } = await authenticated
-        .from("ProfileScores")
-        .insert({ id: data.user.id, username, points: 0 });
-
-      if (insertError) {
-        return sendJson(res, 500, { error: "Unable to create user profile" });
-      }
+      return sendJson(res, 500, { error: "User profile not found" });
     }
+
+    setSessionCookies(req, res, data.session);
 
     return sendJson(res, 200, {
       message: "Login successful",
-      accessToken: data.session.access_token,
-      refreshToken: data.session.refresh_token,
       user: {
         id: data.user.id,
         email: data.user.email,
-        username,
-        points: profile?.points ?? 0,
+        username: profile.username,
+        points: profile.points,
       },
     });
   } catch (error) {

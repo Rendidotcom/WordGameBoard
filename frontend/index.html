@@ -1,63 +1,87 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="id">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Play WordGameBoard and build your score.">
+  <meta name="description" content="Main WordGameBoard, susun kata, dan kumpulkan poin Scrabble.">
   <title>WordGameBoard</title>
   <link rel="stylesheet" href="styles.css">
 </head>
-<body>
-  <header>
-    <h1>WordGameBoard</h1>
+<body class="game-page">
+  <header class="app-header">
+    <a class="brand" href="index.html" aria-label="WordGameBoard">
+      <span class="brand-mark">W</span>
+      <span>WordGameBoard</span>
+    </a>
+    <div class="account">
+      <div>
+        <span class="eyebrow">Pemain</span>
+        <strong id="user-name">Memuat...</strong>
+      </div>
+      <div class="score-pill">
+        <span>Poin</span>
+        <strong id="user-points">0</strong>
+      </div>
+      <button id="logout" class="icon-button" type="button" title="Keluar" aria-label="Keluar">
+        Keluar
+      </button>
+    </div>
   </header>
 
-  <main>
-    <section id="auth" class="panel">
-      <h2>Register</h2>
-      <form id="register-form">
-        <label for="register-username">Username</label>
-        <input id="register-username" name="username" type="text" minlength="3" maxlength="30" required>
-
-        <label for="register-email">Email</label>
-        <input id="register-email" name="email" type="email" required>
-
-        <label for="register-password">Password</label>
-        <input id="register-password" name="password" type="password" minlength="8" required>
-
-        <button type="submit">Register</button>
-      </form>
-
-      <h2>Login</h2>
-      <form id="login-form">
-        <label for="login-email">Email</label>
-        <input id="login-email" name="email" type="email" required>
-
-        <label for="login-password">Password</label>
-        <input id="login-password" name="password" type="password" required>
-
-        <button type="submit">Login</button>
-      </form>
-    </section>
-
-    <section id="game" class="panel hidden">
-      <div class="game-header">
-        <h2>Welcome, <span id="user-name"></span></h2>
-        <button id="logout" type="button" class="secondary">Logout</button>
-      </div>
-      <p>Points: <strong id="user-points">0</strong></p>
-
-      <label for="word-input">Enter a word</label>
-      <div class="word-controls">
-        <input id="word-input" type="text" maxlength="30" autocomplete="off">
-        <button id="submit-word" type="button">Submit</button>
+  <main class="game-layout">
+    <section class="board-card" aria-labelledby="board-title">
+      <div class="section-heading">
+        <div>
+          <span class="eyebrow">Papan permainan</span>
+          <h1 id="board-title">Susun kata terbaikmu</h1>
+        </div>
+        <span id="turn-badge" class="turn-badge">Giliran 1</span>
       </div>
 
-      <h3>Words</h3>
-      <ul id="word-list"></ul>
+      <p class="instructions">
+        Pilih tile dari rak, lalu pilih kotak papan. Kata pertama harus melewati kotak tengah.
+        Kata berikutnya harus terhubung dengan tile yang sudah ada.
+      </p>
+
+      <div id="board" class="board" role="grid" aria-label="Papan Scrabble 15 x 15"></div>
     </section>
 
-    <p id="status" role="status" aria-live="polite"></p>
+    <aside class="game-sidebar">
+      <section class="panel rack-panel" aria-labelledby="rack-title">
+        <div class="section-heading compact">
+          <div>
+            <span class="eyebrow">Rak tile</span>
+            <h2 id="rack-title">Hurufmu</h2>
+          </div>
+          <button id="shuffle-rack" class="text-button" type="button">Acak</button>
+        </div>
+        <div id="rack" class="rack" aria-label="Rak huruf"></div>
+        <div class="word-preview">
+          <span>Kata saat ini</span>
+          <strong id="word-preview">-</strong>
+          <span id="word-points" class="preview-points">0 poin</span>
+        </div>
+        <div class="action-row">
+          <button id="clear-tiles" class="secondary-button" type="button">Batal</button>
+          <button id="submit-word" class="primary-button" type="button" disabled>Kirim kata</button>
+        </div>
+      </section>
+
+      <section class="panel history-panel" aria-labelledby="history-title">
+        <div class="section-heading compact">
+          <div>
+            <span class="eyebrow">Catatan akun</span>
+            <h2 id="history-title">Kata terakhir</h2>
+          </div>
+          <span id="move-count" class="count-badge">0 kata</span>
+        </div>
+        <ul id="word-list" class="word-list">
+          <li class="empty-state">Belum ada kata. Mulai permainan!</li>
+        </ul>
+      </section>
+    </aside>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
   </main>
 
   <script type="module" src="./app.js"></script>

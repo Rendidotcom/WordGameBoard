@@ -1,4 +1,5 @@
 import { isNonEmptyString, requireMethod, sendJson } from "./_lib/http.js";
+import { setSessionCookies } from "./_lib/auth.js";
 import { getSupabaseClient } from "./_lib/supabase.js";
 
 export default async function handler(req, res) {
@@ -35,15 +36,22 @@ export default async function handler(req, res) {
       });
     }
 
-    return sendJson(res, 201, {
+    if (data.session) {
+      setSessionCookies(req, res, data.session);
+    }
+
+    return sendJson(res, data.session ? 201 : 202, {
       message: data.session
         ? "Registration successful"
-        : "Registration successful. Check your email to confirm your account.",
-      user: {
-        id: data.user.id,
-        email: data.user.email,
-        username: username.trim(),
-      },
+        : "Account created. Check your email to confirm it before logging in.",
+      authenticated: Boolean(data.session),
+      user: data.session
+        ? {
+            id: data.user.id,
+            email: data.user.email,
+            username: username.trim(),
+          }
+        : undefined,
     });
   } catch (error) {
     console.error("Registration failed", error);

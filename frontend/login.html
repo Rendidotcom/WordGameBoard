@@ -1,45 +1,75 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="id">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Login - WordGameBoard</title>
+  <meta name="description" content="Masuk ke WordGameBoard.">
+  <title>Masuk - WordGameBoard</title>
   <link rel="stylesheet" href="styles.css">
 </head>
-<body>
-  <main>
-    <section class="panel">
-      <h1>Login</h1>
+<body class="auth-page">
+  <main class="auth-shell">
+    <section class="auth-intro">
+      <a class="brand" href="index.html">
+        <span class="brand-mark">W</span>
+        <span>WordGameBoard</span>
+      </a>
+      <div>
+        <span class="eyebrow">Game kata strategis</span>
+        <h1>Susun kata.<br>Raih skor tertinggi.</h1>
+        <p>Masuk untuk melanjutkan papan dan poin yang tersimpan aman di akunmu.</p>
+      </div>
+      <div class="feature-row" aria-label="Fitur utama">
+        <span>Papan 15 x 15</span>
+        <span>Poin Scrabble</span>
+        <span>Skor tersimpan</span>
+      </div>
+    </section>
+
+    <section class="auth-card">
+      <span class="eyebrow">Selamat datang kembali</span>
+      <h2>Masuk ke permainan</h2>
       <form id="login-form">
         <label for="email">Email</label>
-        <input id="email" name="email" type="email" required>
+        <input id="email" name="email" type="email" autocomplete="email" placeholder="nama@email.com" required>
 
-        <label for="password">Password</label>
-        <input id="password" name="password" type="password" required>
+        <label for="password">Kata sandi</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Masukkan kata sandi" required>
 
-        <button type="submit">Login</button>
+        <button id="submit-login" type="submit">Masuk dan bermain</button>
       </form>
-      <p>Need an account? <a href="register.html">Register</a></p>
-      <p id="status" role="status" aria-live="polite"></p>
+      <p class="auth-link">Belum punya akun? <a href="register.html">Buat akun gratis</a></p>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
     </section>
   </main>
 
   <script type="module">
-    import { login } from "./auth.js";
+    import { getProfile, login } from "./auth.js";
 
     const form = document.getElementById("login-form");
+    const submitButton = document.getElementById("submit-login");
     const status = document.getElementById("status");
+
+    getProfile()
+      .then(() => { window.location.replace("index.html"); })
+      .catch(() => {});
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const data = new FormData(form);
+      submitButton.disabled = true;
+      submitButton.textContent = "Memeriksa akun...";
+      status.textContent = "";
 
       try {
         await login(data.get("email").toString().trim(), data.get("password").toString());
-        window.location.href = "index.html";
+        window.location.replace("index.html");
       } catch (error) {
         status.textContent = error.message;
-        status.className = "error";
+        status.className = "status error";
+      } finally {
+        submitButton.disabled = false;
+        submitButton.textContent = "Masuk dan bermain";
       }
     });
   </script>

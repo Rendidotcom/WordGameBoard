@@ -1,13 +1,21 @@
 # WordGameBoard
 
-A word game with Supabase authentication and score persistence.
+WordGameBoard is a Scrabble-style word game with Supabase authentication,
+persistent per-account scores, and server-enforced score calculation.
 
 ## Setup
 
-1. Install dependencies with `npm install`.
-2. Add `SUPABASE_URL` and `SUPABASE_ANON_KEY` to `backend/.env`.
-3. Create a `ProfileScores` table with `id`, `username`, and `points` columns.
-4. Configure row-level security so authenticated users can read and update their own profile.
-5. Run `npm run dev` for the local server or deploy with Vercel.
+1. Create a free Supabase project.
+2. Run `supabase/migrations/20261214000000_word_game_board.sql` in the Supabase SQL editor.
+3. Copy `.env.example` to `backend/.env` and set:
+   - `SUPABASE_URL`
+   - `SUPABASE_ANON_KEY`
+4. Configure the same variables in Vercel.
+5. In Supabase Authentication, disable email confirmation if registration should
+   enter the game immediately.
+6. Run `npm install`, `npm test`, and `npm run build`.
 
-The application uses the server API for authentication and score updates. Do not expose a Supabase service-role key to the browser.
+The database migration adds RLS policies, migrates existing `ProfileScores`
+rows, and prevents clients from writing scores directly. Score submission uses
+the authenticated user token and an atomic database function; no service-role
+key is required.

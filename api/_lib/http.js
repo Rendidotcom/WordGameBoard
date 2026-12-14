@@ -11,7 +11,14 @@ export function sendJson(res, status, body) {
 
 export function requireMethod(req, res, method) {
   const origin = req.headers.origin;
-  if (origin && ALLOWED_ORIGINS.has(origin)) {
+  const requestHost = req.headers.host;
+  let originHost = null;
+  try {
+    originHost = origin ? new URL(origin).host : null;
+  } catch {
+    originHost = null;
+  }
+  if (origin && (ALLOWED_ORIGINS.has(origin) || originHost === requestHost)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");

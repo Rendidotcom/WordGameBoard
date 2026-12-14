@@ -1,74 +1,48 @@
-import {
-  getBearerToken,
-  isNonEmptyString,
-  requireMethod,
-  sendJson,
-} from "./_lib/http.js";
-import {
-  getAuthenticatedClient,
-  getSupabaseClient,
-} from "./_lib/supabase.js";
-
-const WORD_PATTERN = /^[a-z]+$/i;
+import { getRequestUser, getUserClient } from "./_lib/auth.js";
+import { calculateScrabblePoints, normalizeWord } from "./_lib/game.js";
+import { requireMethod, sendJson } from "./_lib/http.js";
 
 export default async function handler(req, res) {
   if (!requireMethod(req, res, "POST")) return res;
 
-  const accessToken = getBearerToken(req);
-  if (!accessToken) {
+  const authenticated = await getRequestUser(req, res);
+  if (!authenticated) {
     return sendJson(res, 401, { error: "Authentication required" });
   }
 
   const { word } = req.body ?? {};
-  if (
-    !isNonEmptyString(word) ||
-    word.trim().length < 2 ||
-    word.trim().length > 30 ||
-    !WORD_PATTERN.test(word.trim())
-  ) {
-    return sendJson(res, 400, {
-      error: "Word must contain 2-30 letters",
-    });
-  }
+  const normalizedWord = normalizeWord(word);
 
   try {
-    const supabase = getSupabaseClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser(accessToken);
-
-    if (authError || !user) {
-      return sendJson(res, 401, { error: "Invalid or expired session" });
+    try {
+      calculateScrabblePoints(normalizedWord);
+    } catch (error) {
+      return sendJson(res, 400, { error: error.message });
     }
 
-    const authenticated = getAuthenticatedClient(accessToken);
-    const normalizedWord = word.trim().toLowerCase();
-    const points = normalizedWord.length;
-    const { data: profile, error: profileError } = await authenticated
-      .from("ProfileScores")
-      .select("points")
-      .eq("id", user.id)
-      .single();
-
-    if (profileError || !profile) {
-      return sendJson(res, 404, { error: "User profile not found" });
+    const dictionaryResponse = await fetch(
+      `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(normalizedWord)}`,
+      { signal: AbortSignal.timeout(5000) },
+    );
+    if (!dictionaryResponse.ok) {
+      return sendJson(res, 400, { error: "That word is not in the dictionary" });
     }
 
-    const nextPoints = profile.points + points;
-    const { error: updateError } = await authenticated
-      .from("ProfileScores")
-      .update({ points: nextPoints })
-      .eq("id", user.id);
+    const authenticatedClient = getUserClient(authenticated.accessToken);
+    const { data, error } = await authenticatedClient.rpc("submit_word", {
+      p_user_id: authenticated.user.id,
+      p_word: normalizedWord,
+    });
 
-    if (updateError) {
+    if (error || !data?.[0]) {
+      console.error("Score update failed", error);
       return sendJson(res, 500, { error: "Unable to update score" });
     }
 
     return sendJson(res, 200, {
-      word: normalizedWord,
-      points: nextPoints,
-      addedPoints: points,
+      word: data[0].word,
+      points: data[0].total_points,
+      addedPoints: data[0].points,
     });
   } catch (error) {
     console.error("Score update failed", error);

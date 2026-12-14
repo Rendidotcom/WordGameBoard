@@ -1,8 +1,7 @@
-const SESSION_KEY = "word-game-board-session";
-
 export async function apiRequest(path, options = {}) {
   const response = await fetch(path, {
     ...options,
+    credentials: "same-origin",
     headers: {
       "Content-Type": "application/json",
       ...options.headers,
@@ -20,42 +19,24 @@ export async function apiRequest(path, options = {}) {
   return data;
 }
 
-export function getSession() {
-  try {
-    const value = sessionStorage.getItem(SESSION_KEY);
-    return value ? JSON.parse(value) : null;
-  } catch {
-    sessionStorage.removeItem(SESSION_KEY);
-    return null;
-  }
-}
-
-export function saveSession(session) {
-  sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
-}
-
-export function clearSession() {
-  sessionStorage.removeItem(SESSION_KEY);
-}
-
-export async function register(username, email, password) {
+export function register(username, email, password) {
   return apiRequest("/api/register", {
     method: "POST",
     body: JSON.stringify({ username, email, password }),
   });
 }
 
-export async function login(email, password) {
-  const data = await apiRequest("/api/login", {
+export function login(email, password) {
+  return apiRequest("/api/login", {
     method: "POST",
     body: JSON.stringify({ email, password }),
   });
+}
 
-  saveSession({
-    accessToken: data.accessToken,
-    refreshToken: data.refreshToken,
-    user: data.user,
-  });
+export function getProfile() {
+  return apiRequest("/api/profile");
+}
 
-  return data;
+export function logout() {
+  return apiRequest("/api/logout", { method: "POST" });
 }

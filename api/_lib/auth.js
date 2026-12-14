@@ -11,11 +11,13 @@ function parseCookies(cookieHeader = "") {
       .filter(Boolean)
       .map((entry) => {
         const separator = entry.indexOf("=");
+        if (separator === -1) return null;
         return [
           entry.slice(0, separator),
           decodeURIComponent(entry.slice(separator + 1)),
         ];
-      }),
+      })
+      .filter(Boolean),
   );
 }
 
@@ -27,12 +29,20 @@ function cookie(name, value, options = {}) {
     options.secure ? "SameSite=None" : "SameSite=Lax",
   ];
   if (options.maxAge !== undefined) parts.push(`Max-Age=${options.maxAge}`);
-  if (options.secure) parts.push("Secure");
+  if (options.secure) {
+    parts.push("Secure");
+    parts.push("Partitioned");
+  }
   return parts.join("; ");
 }
 
+function isSecureRequest(req) {
+  const proto = req.headers["x-forwarded-proto"];
+  return proto === "https" || (typeof proto === "string" && proto.split(",")[0].trim() === "https") || req.secure === true;
+}
+
 export function setSessionCookies(req, res, session) {
-  const secure = req.headers["x-forwarded-proto"] === "https";
+  const secure = isSecureRequest(req);
   res.setHeader("Set-Cookie", [
     cookie(ACCESS_COOKIE, session.access_token, {
       maxAge: Math.max(1, session.expires_in ?? 3600),
@@ -46,7 +56,7 @@ export function setSessionCookies(req, res, session) {
 }
 
 export function clearSessionCookies(req, res) {
-  const secure = req.headers["x-forwarded-proto"] === "https";
+  const secure = isSecureRequest(req);
   res.setHeader("Set-Cookie", [
     cookie(ACCESS_COOKIE, "", { maxAge: 0, secure }),
     cookie(REFRESH_COOKIE, "", { maxAge: 0, secure }),

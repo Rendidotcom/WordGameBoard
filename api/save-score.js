@@ -1,6 +1,8 @@
 import { getRequestUser, getUserClient } from "./_lib/auth.js";
+import { normalizeLanguage, validateWordInDictionary } from "./_lib/dictionaries.js";
 import { calculateScrabblePoints, normalizeWord } from "./_lib/game.js";
 import { requireMethod, sendJson } from "./_lib/http.js";
+import { recordFallbackMove } from "./_lib/supabase.js";
 
 export default async function handler(req, res) {
   if (!requireMethod(req, res, "POST")) return res;
@@ -10,8 +12,9 @@ export default async function handler(req, res) {
     return sendJson(res, 401, { error: "Authentication required" });
   }
 
-  const { word } = req.body ?? {};
+  const { word, language } = req.body ?? {};
   const normalizedWord = normalizeWord(word);
+  const selectedLanguage = normalizeLanguage(language);
 
   try {
     try {
@@ -20,12 +23,9 @@ export default async function handler(req, res) {
       return sendJson(res, 400, { error: error.message });
     }
 
-    const dictionaryResponse = await fetch(
-      `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(normalizedWord)}`,
-      { signal: AbortSignal.timeout(5000) },
-    );
-    if (!dictionaryResponse.ok) {
-      return sendJson(res, 400, { error: "That word is not in the dictionary" });
+    const validation = await validateWordInDictionary(normalizedWord, selectedLanguage);
+    if (!validation.valid) {
+      return sendJson(res, 400, { error: validation.error });
     }
 
     const authenticatedClient = getUserClient(authenticated.accessToken);
@@ -34,15 +34,30 @@ export default async function handler(req, res) {
       p_word: normalizedWord,
     });
 
-    if (error || !data?.[0]) {
-      console.error("Score update failed", error);
-      return sendJson(res, 500, { error: "Unable to update score" });
+    if (!error && data?.[0]) {
+      return sendJson(res, 200, {
+        word: data[0].word,
+        points: data[0].total_points,
+        addedPoints: data[0].points,
+        language: selectedLanguage,
+      });
     }
 
+    if (error) {
+      console.warn("Supabase submit_word failed, using fallback:", error.message);
+    }
+
+    const fallback = recordFallbackMove(
+      authenticated.user,
+      normalizedWord,
+      selectedLanguage,
+    );
+
     return sendJson(res, 200, {
-      word: data[0].word,
-      points: data[0].total_points,
-      addedPoints: data[0].points,
+      word: fallback.word,
+      points: fallback.total_points,
+      addedPoints: fallback.points,
+      language: selectedLanguage,
     });
   } catch (error) {
     console.error("Score update failed", error);

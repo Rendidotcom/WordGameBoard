@@ -14,6 +14,7 @@ const port = 3000;
 const host = "0.0.0.0";
 const app = express();
 
+app.set("trust proxy", 1);
 app.use(cors());
 app.use(express.json({ limit: "10kb" }));
 app.use(express.static("frontend"));

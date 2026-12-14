@@ -405,3 +405,54 @@ export function getAuthenticatedClient(accessToken) {
     },
   });
 }
+
+export function getOrCreateFallbackProfile(user) {
+  let profile = mockStore.profiles.get(user.id);
+  if (!profile) {
+    const metaUsername =
+      typeof user.user_metadata?.username === "string"
+        ? user.user_metadata.username.trim()
+        : "";
+    const emailPrefix =
+      typeof user.email === "string" && user.email.includes("@")
+        ? user.email.split("@")[0]
+        : "";
+    profile = {
+      id: user.id,
+      username: metaUsername || emailPrefix || "Player",
+      points: 0,
+    };
+    mockStore.profiles.set(user.id, profile);
+  }
+  return { ...profile };
+}
+
+export function getFallbackMoves(userId, limit = 20) {
+  return mockStore.moves
+    .filter((move) => move.user_id === userId)
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+    .slice(0, limit)
+    .map((move) => ({ ...move }));
+}
+
+export function recordFallbackMove(user, word, language = "en") {
+  const profile = mockStore.profiles.get(user.id) ?? getOrCreateFallbackProfile(user);
+  const normalized = normalizeWord(word);
+  const addedPoints = calculateScrabblePoints(normalized);
+  profile.points += addedPoints;
+  mockStore.profiles.set(user.id, profile);
+  mockStore.moves.push({
+    id: crypto.randomUUID(),
+    user_id: user.id,
+    word: normalized,
+    points: addedPoints,
+    language,
+    created_at: new Date().toISOString(),
+  });
+  return {
+    word: normalized,
+    points: addedPoints,
+    total_points: profile.points,
+    language,
+  };
+}

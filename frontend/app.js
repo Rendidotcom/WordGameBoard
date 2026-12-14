@@ -3,13 +3,39 @@ import { getProfile, logout } from "./auth.js";
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
 const RACK_SIZE = 7;
-const LETTER_BAG = {
-  A: [9, 1], B: [2, 3], C: [2, 3], D: [4, 2], E: [12, 1],
-  F: [2, 4], G: [3, 2], H: [2, 4], I: [9, 1], J: [1, 8],
-  K: [1, 5], L: [4, 1], M: [2, 3], N: [6, 1], O: [8, 1],
-  P: [2, 3], Q: [1, 10], R: [6, 1], S: [4, 1], T: [6, 1],
-  U: [4, 1], V: [2, 4], W: [2, 4], X: [1, 8], Y: [2, 4],
-  Z: [1, 10],
+const LANGUAGE_STORAGE_KEY = "wgb_language";
+
+const LETTER_VALUES = {
+  A: 1, B: 3, C: 3, D: 2, E: 1, F: 4, G: 2, H: 4, I: 1, J: 8,
+  K: 5, L: 1, M: 3, N: 1, O: 1, P: 3, Q: 10, R: 1, S: 1, T: 1,
+  U: 1, V: 4, W: 4, X: 8, Y: 4, Z: 10,
+};
+
+const LANGUAGE_CONFIGS = {
+  id: {
+    label: "Bahasa Indonesia",
+    bag: {
+      A: 15, B: 4, C: 2, D: 4, E: 8, F: 1, G: 4, H: 3, I: 10, J: 2,
+      K: 6, L: 4, M: 5, N: 8, O: 5, P: 4, Q: 1, R: 6, S: 6, T: 6,
+      U: 8, V: 1, W: 2, X: 1, Y: 2, Z: 1,
+    },
+  },
+  en: {
+    label: "Bahasa Inggris",
+    bag: {
+      A: 9, B: 2, C: 2, D: 4, E: 12, F: 2, G: 3, H: 2, I: 9, J: 1,
+      K: 1, L: 4, M: 2, N: 6, O: 8, P: 2, Q: 1, R: 6, S: 4, T: 6,
+      U: 4, V: 2, W: 2, X: 1, Y: 2, Z: 1,
+    },
+  },
+  su: {
+    label: "Basa Sunda",
+    bag: {
+      A: 16, B: 4, C: 3, D: 4, E: 11, F: 1, G: 6, H: 4, I: 9, J: 2,
+      K: 6, L: 4, M: 4, N: 8, O: 5, P: 4, Q: 1, R: 6, S: 5, T: 5,
+      U: 10, V: 1, W: 3, X: 1, Y: 3, Z: 1,
+    },
+  },
 };
 
 const PREMIUM_SQUARES = new Map([
@@ -46,6 +72,7 @@ const elements = {
   wordList: document.getElementById("word-list"),
   moveCount: document.getElementById("move-count"),
   turnBadge: document.getElementById("turn-badge"),
+  languageOptions: document.getElementById("language-options"),
 };
 
 let profile;
@@ -54,10 +81,67 @@ let tileBag = [];
 let selectedRackIndex = null;
 let boardTiles = new Map();
 let moveNumber = 1;
+let selectedLanguage = getSavedLanguage();
 
-function buildTileBag() {
-  return Object.entries(LETTER_BAG).flatMap(([letter, [count, value]]) =>
-    Array.from({ length: count }, () => ({ letter, value })),
+function getSavedLanguage() {
+  try {
+    const saved = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    if (saved && Object.hasOwn(LANGUAGE_CONFIGS, saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access failures
+  }
+  return "id";
+}
+
+function buildTileBag(language = selectedLanguage) {
+  const bag = LANGUAGE_CONFIGS[language]?.bag ?? LANGUAGE_CONFIGS.en.bag;
+  return Object.entries(bag).flatMap(([letter, count]) =>
+    Array.from({ length: count }, () => ({
+      letter,
+      value: LETTER_VALUES[letter],
+    })),
+  );
+}
+
+function renderLanguageSelector() {
+  if (!elements.languageOptions) return;
+  const buttons = elements.languageOptions.querySelectorAll(".lang-button");
+  buttons.forEach((button) => {
+    const isActive = button.dataset.lang === selectedLanguage;
+    button.classList.toggle("active", isActive);
+    button.setAttribute("aria-pressed", String(isActive));
+  });
+}
+
+function setLanguage(language) {
+  if (!Object.hasOwn(LANGUAGE_CONFIGS, language) || language === selectedLanguage) {
+    return;
+  }
+
+  for (const [index, tile] of boardTiles) {
+    if (tile.isNew) {
+      boardTiles.delete(index);
+      rack.push(tile);
+    }
+  }
+
+  selectedLanguage = language;
+  selectedRackIndex = null;
+  try {
+    localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
+  } catch {
+    // Ignore storage access failures
+  }
+
+  tileBag = buildTileBag(selectedLanguage);
+  rack = drawTiles(RACK_SIZE);
+  renderLanguageSelector();
+  renderAll();
+  showStatus(
+    `Kosa kata diganti ke ${LANGUAGE_CONFIGS[selectedLanguage].label}.`,
+    false,
   );
 }
 
@@ -295,11 +379,20 @@ function renderHistory(moves) {
       day: "numeric",
       month: "short",
     });
-    item.innerHTML = `
-      <span class="history-word">${move.word.toUpperCase()}</span>
-      <span class="history-meta">${date}</span>
-      <strong>+${move.points}</strong>
-    `;
+
+    const wordSpan = document.createElement("span");
+    wordSpan.className = "history-word";
+    wordSpan.textContent = String(move.word ?? "").toUpperCase();
+
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "history-meta";
+    const langTag = move.language ? ` · ${String(move.language).toUpperCase()}` : "";
+    metaSpan.textContent = `${date}${langTag}`;
+
+    const pointsStrong = document.createElement("strong");
+    pointsStrong.textContent = `+${move.points}`;
+
+    item.append(wordSpan, metaSpan, pointsStrong);
     elements.wordList.append(item);
   });
 }
@@ -320,7 +413,10 @@ async function submitWord() {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ word: candidate.word }),
+      body: JSON.stringify({
+        word: candidate.word,
+        language: selectedLanguage,
+      }),
     });
     const data = await response.json().catch(() => ({
       error: "Server mengembalikan respons yang tidak valid",
@@ -341,7 +437,10 @@ async function submitWord() {
     elements.points.textContent = profile.points.toString();
     renderHistory(profileData.moves);
     renderAll();
-    showStatus(`${candidate.word.toUpperCase()} diterima! +${data.addedPoints} poin`, false);
+    showStatus(
+      `${candidate.word.toUpperCase()} (${LANGUAGE_CONFIGS[selectedLanguage].label}) diterima! +${data.addedPoints} poin`,
+      false,
+    );
   } catch (error) {
     showStatus(error.message);
     elements.submit.disabled = false;
@@ -357,8 +456,9 @@ async function initialize() {
     elements.username.textContent = profile.username;
     elements.points.textContent = profile.points.toString();
     elements.turnBadge.textContent = `Giliran ${moveNumber}`;
+    renderLanguageSelector();
     renderHistory(data.moves);
-    tileBag = buildTileBag();
+    tileBag = buildTileBag(selectedLanguage);
     rack = drawTiles(RACK_SIZE);
     renderAll();
   } catch {
@@ -369,6 +469,14 @@ async function initialize() {
 elements.clear.addEventListener("click", clearNewTiles);
 elements.shuffle.addEventListener("click", shuffleRack);
 elements.submit.addEventListener("click", submitWord);
+if (elements.languageOptions) {
+  elements.languageOptions.addEventListener("click", (event) => {
+    const button = event.target.closest(".lang-button");
+    if (button?.dataset.lang) {
+      setLanguage(button.dataset.lang);
+    }
+  });
+}
 elements.logout.addEventListener("click", async () => {
   try {
     await logout();

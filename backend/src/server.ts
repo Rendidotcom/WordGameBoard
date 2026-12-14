@@ -19,7 +19,15 @@ const app = express();
 app.set("trust proxy", 1);
 app.use(cors());
 app.use(express.json({ limit: "10kb" }));
-app.use(express.static("frontend"));
+app.use(
+  express.static("frontend", {
+    setHeaders(res, filePath) {
+      if (/\.(html|js|css)$/i.test(filePath)) {
+        res.setHeader("Cache-Control", "no-cache");
+      }
+    },
+  }),
+);
 
 async function runApi(
   modulePath: string,
@@ -84,6 +92,7 @@ interface SocketMeta {
   userId: string;
   user: { id: string; email?: string; user_metadata?: Record<string, unknown> };
   roomCode: string | null;
+  isAlive: boolean;
 }
 
 const roomSubscribers = new Map<string, Set<SocketMeta>>();
@@ -137,7 +146,12 @@ wss.on("connection", async (ws, req) => {
       userId: authenticated.user.id,
       user: authenticated.user,
       roomCode: null,
+      isAlive: true,
     };
+
+    ws.on("pong", () => {
+      meta.isAlive = true;
+    });
 
     const url = new URL(req.url ?? "/ws", `http://${req.headers.host || "localhost"}`);
     const initialRoom = url.searchParams.get("room");
@@ -146,7 +160,6 @@ wss.on("connection", async (ws, req) => {
       const {
         getRoom,
         joinRoom,
-        serializeRoomForUser,
         setPlayerConnected,
       } = await import("../../api/_lib/rooms.js");
 
@@ -176,12 +189,6 @@ wss.on("connection", async (ws, req) => {
       roomSubscribers.get(normalizedCode)!.add(meta);
       setPlayerConnected(normalizedCode, meta.userId, true);
 
-      ws.send(
-        JSON.stringify({
-          type: "room:state",
-          room: serializeRoomForUser(joined.room, meta.userId),
-        }),
-      );
       await broadcastRoom(normalizedCode);
     };
 
@@ -193,6 +200,12 @@ wss.on("connection", async (ws, req) => {
       try {
         const msg = JSON.parse(raw.toString());
         if (!msg || typeof msg.type !== "string") return;
+
+        if (msg.type === "ping") {
+          meta.isAlive = true;
+          ws.send(JSON.stringify({ type: "pong" }));
+          return;
+        }
 
         if (msg.type === "room:join" && typeof msg.code === "string") {
           await subscribeToRoom(msg.code);
@@ -286,6 +299,22 @@ wss.on("connection", async (ws, req) => {
     ws.close(1011, "Server error");
   }
 });
+
+const heartbeatInterval = setInterval(() => {
+  for (const subs of roomSubscribers.values()) {
+    for (const meta of subs) {
+      if (!meta.isAlive) {
+        meta.ws.terminate();
+        continue;
+      }
+      meta.isAlive = false;
+      if (meta.ws.readyState === WebSocket.OPEN) {
+        meta.ws.ping();
+      }
+    }
+  }
+}, 20_000);
+heartbeatInterval.unref?.();
 
 server.listen(port, host, () => {
   console.log(`Server running at http://${host}:${port}`);

@@ -29,7 +29,7 @@ export default async function handler(req, res) {
           .select("id, word, points, created_at")
           .eq("user_id", authenticated.user.id)
           .order("created_at", { ascending: false })
-          .limit(30),
+          .limit(100),
       ]);
 
     if (profileError) {
@@ -43,17 +43,17 @@ export default async function handler(req, res) {
     const basePoints = typeof profileRow?.points === "number" ? profileRow.points : null;
     const wallet = getPlayerWallet(authenticated.user, basePoints);
 
-    const localMoves = getFallbackMoves(authenticated.user.id, 30);
+    const localMoves = getFallbackMoves(authenticated.user.id, 100);
     const remoteMoves = !movesError && Array.isArray(moveRows) ? moveRows : [];
     const mergedMap = new Map();
-    for (const move of [...remoteMoves, ...localMoves]) {
+    for (const move of [...localMoves, ...remoteMoves]) {
       if (move?.id && !mergedMap.has(move.id)) {
         mergedMap.set(move.id, move);
       }
     }
     const moves = [...mergedMap.values()]
       .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
-      .slice(0, 30);
+      .slice(0, 100);
 
     return sendJson(res, 200, {
       user: {

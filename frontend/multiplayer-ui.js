@@ -44,6 +44,10 @@ export function createMultiplayerController({
   let selectedRackIdx = null;
   let serverClockOffset = 0;
   let countdownInterval = null;
+  let syncPollTimer = null;
+  let wsPingTimer = null;
+  let lastSyncedRoomSig = "";
+  let lastSyncedMoveId = null;
   let warnedUrgentTurnKey = null;
   let lastNotifiedTurnKey = null;
   let lastNoticeAtSeen = 0;
@@ -153,10 +157,65 @@ export function createMultiplayerController({
     }
   }
 
+  function getRoomSignature(room) {
+    if (!room) return "";
+    const playerSig = (room.players ?? [])
+      .map((p) => `${p.id}:${p.score}:${p.rackCount}:${p.connected ? 1 : 0}`)
+      .join(",");
+    return [
+      room.code,
+      room.status,
+      room.turnNumber,
+      room.turnIndex,
+      room.currentTurnUserId,
+      room.moves?.[0]?.id ?? "",
+      room.lastNotice?.at ?? 0,
+      playerSig,
+    ].join("|");
+  }
+
+  function stopSyncAndPingTimers() {
+    if (wsPingTimer) {
+      clearInterval(wsPingTimer);
+      wsPingTimer = null;
+    }
+    if (syncPollTimer) {
+      clearInterval(syncPollTimer);
+      syncPollTimer = null;
+    }
+  }
+
+  function startRoomSyncLoop(code) {
+    if (syncPollTimer) clearInterval(syncPollTimer);
+    let ticks = 0;
+    syncPollTimer = setInterval(async () => {
+      if (!currentRoom || currentRoom.code !== code) {
+        stopSyncAndPingTimers();
+        return;
+      }
+      ticks += 1;
+      const wsOpen = socket && socket.readyState === WebSocket.OPEN;
+      // Poll every 1.2s when WS isn't open, or every 3.6s as a safety sync when WS is open
+      if (wsOpen && ticks % 3 !== 0) return;
+      try {
+        const data = await apiRequest(`/api/rooms?code=${encodeURIComponent(code)}`);
+        if (data?.room && getRoomSignature(data.room) !== lastSyncedRoomSig) {
+          applyRoomState(data.room, null);
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 1200);
+  }
+
   function connectSocket(code) {
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
+    }
+    if (wsPingTimer) {
+      clearInterval(wsPingTimer);
+      wsPingTimer = null;
     }
     if (socket) {
       socket.onclose = null;
@@ -164,14 +223,26 @@ export function createMultiplayerController({
       socket = null;
     }
 
+    startRoomSyncLoop(code);
+
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${protocol}//${window.location.host}/ws?room=${encodeURIComponent(code)}`;
     const ws = new WebSocket(wsUrl);
     socket = ws;
 
+    ws.addEventListener("open", () => {
+      if (wsPingTimer) clearInterval(wsPingTimer);
+      wsPingTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "ping" }));
+        }
+      }, 15_000);
+    });
+
     ws.addEventListener("message", (event) => {
       try {
         const msg = JSON.parse(event.data);
+        if (msg.type === "pong") return;
         if (msg.type === "error") {
           onStatus(msg.error || "Terjadi kesalahan multiplayer", true);
           return;
@@ -196,12 +267,16 @@ export function createMultiplayerController({
     });
 
     ws.addEventListener("close", () => {
+      if (wsPingTimer) {
+        clearInterval(wsPingTimer);
+        wsPingTimer = null;
+      }
       if (currentRoom && currentRoom.code === code) {
         reconnectTimer = setTimeout(() => {
           if (currentRoom?.code === code) {
             connectSocket(code);
           }
-        }, 2000);
+        }, 1500);
       }
     });
   }
@@ -293,8 +368,15 @@ export function createMultiplayerController({
       serverClockOffset = room.serverNow - Date.now();
     }
     currentRoom = room;
+    lastSyncedRoomSig = getRoomSignature(room);
 
-    if (turnChanged) {
+    if (
+      turnChanged ||
+      (room.status === "PLAYING" &&
+        localPlacements.size === 0 &&
+        localRack.length === 0 &&
+        (room.myRack?.length ?? 0) > 0)
+    ) {
       localPlacements.clear();
       selectedRackIdx = null;
       localRack = (room.myRack ?? []).map((t) => ({ ...t }));
@@ -318,6 +400,12 @@ export function createMultiplayerController({
       }
     }
 
+    const newestMove = lastMove ?? room.moves?.[0] ?? null;
+    const isNewMove = Boolean(newestMove?.id && newestMove.id !== lastSyncedMoveId);
+    if (newestMove?.id) {
+      lastSyncedMoveId = newestMove.id;
+    }
+
     if (lastMove && lastMove.userId !== me?.id) {
       noticeMessage = `${lastMove.username} menyusun ${String(lastMove.word).toUpperCase()} (+${lastMove.points} poin).`;
       noticeIsError = false;
@@ -338,7 +426,7 @@ export function createMultiplayerController({
     }
 
     if (
-      (lastMove && lastMove.userId === me?.id) ||
+      (isNewMove && newestMove?.userId === me?.id) ||
       (prevStatus === "PLAYING" && room.status === "FINISHED")
     ) {
       onWalletUpdated(null);
@@ -377,6 +465,8 @@ export function createMultiplayerController({
         body: JSON.stringify({ action: "join", code: clean }),
       });
       currentRoom = data.room;
+      lastSyncedRoomSig = getRoomSignature(data.room);
+      lastSyncedMoveId = data.room.moves?.[0]?.id ?? null;
       localPlacements.clear();
       localRack = (data.room.myRack ?? []).map((t) => ({ ...t }));
       connectSocket(data.room.code);
@@ -392,6 +482,7 @@ export function createMultiplayerController({
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
+    stopSyncAndPingTimers();
     if (socket) {
       socket.onclose = null;
       socket.close();
@@ -400,6 +491,8 @@ export function createMultiplayerController({
     stopCountdownTicker();
     document.title = "WordGameBoard";
     currentRoom = null;
+    lastSyncedRoomSig = "";
+    lastSyncedMoveId = null;
     localPlacements.clear();
     localRack = [];
     selectedRackIdx = null;
@@ -413,6 +506,7 @@ export function createMultiplayerController({
     }
     renderRoom();
     refreshOpenRooms();
+    onWalletUpdated(null);
   }
 
   function isMyTurn() {
@@ -496,7 +590,21 @@ export function createMultiplayerController({
       combined.set(idx, tile);
     }
 
-    const horizontal = rows.size === 1;
+    let horizontal = rows.size === 1;
+    if (newIndexes.length === 1) {
+      const idx = newIndexes[0];
+      const r = Math.floor(idx / BOARD_SIZE);
+      const c = idx % BOARD_SIZE;
+      const hasHoriz =
+        (c > 0 && combined.has(r * BOARD_SIZE + c - 1)) ||
+        (c < BOARD_SIZE - 1 && combined.has(r * BOARD_SIZE + c + 1));
+      const hasVert =
+        (r > 0 && combined.has((r - 1) * BOARD_SIZE + c)) ||
+        (r < BOARD_SIZE - 1 && combined.has((r + 1) * BOARD_SIZE + c));
+      if (!hasHoriz && hasVert) {
+        horizontal = false;
+      }
+    }
     const coords = newIndexes.map((idx) =>
       horizontal ? idx % BOARD_SIZE : Math.floor(idx / BOARD_SIZE),
     );
@@ -526,9 +634,6 @@ export function createMultiplayerController({
     }
 
     const word = indexes.map((idx) => combined.get(idx).letter).join("");
-    if (word.length < 2) {
-      throw new Error("Kata harus terdiri dari minimal 2 huruf.");
-    }
     const basePoints = indexes.reduce((sum, idx) => sum + combined.get(idx).value, 0);
     return { word, basePoints };
   }
@@ -544,7 +649,10 @@ export function createMultiplayerController({
 
   async function submitWord() {
     try {
-      getCandidate();
+      const candidate = getCandidate();
+      if (!candidate || candidate.word.length < 2) {
+        throw new Error("Kata harus terdiri dari minimal 2 huruf.");
+      }
     } catch (error) {
       onStatus(error.message, true);
       return;
@@ -657,11 +765,24 @@ export function createMultiplayerController({
     });
 
     const myTurn = isMyTurn();
+    const boardCard = els.board.closest(".board-card");
+    const rackPanel = els.rack.closest(".panel");
+    boardCard?.classList.toggle("my-turn-active", myTurn);
+    rackPanel?.classList.toggle("my-turn-active", myTurn);
+    els.rack.classList.toggle(
+      "rack-waiting",
+      currentRoom.status === "PLAYING" && !myTurn,
+    );
+
     try {
       const candidate = getCandidate();
       if (!candidate) {
         els.wordPreview.textContent = "-";
         els.wordPoints.textContent = "0 poin";
+        els.submitBtn.disabled = true;
+      } else if (candidate.word.length < 2) {
+        els.wordPreview.textContent = candidate.word;
+        els.wordPoints.textContent = "Tambah 1 huruf lagi";
         els.submitBtn.disabled = true;
       } else {
         els.wordPreview.textContent = candidate.word;
@@ -684,6 +805,8 @@ export function createMultiplayerController({
     if (!currentRoom) {
       stopCountdownTicker();
       if (els.turnBanner) els.turnBanner.hidden = true;
+      els.board?.closest(".board-card")?.classList.remove("my-turn-active");
+      els.rack?.closest(".panel")?.classList.remove("my-turn-active");
       document.title = "WordGameBoard";
       els.lobbyView.hidden = false;
       els.roomView.hidden = true;
@@ -702,7 +825,10 @@ export function createMultiplayerController({
     // Banners
     els.waitingBanner.hidden = currentRoom.status !== "LOBBY";
     if (currentRoom.status === "LOBBY") {
-      els.waitingText.textContent = `${currentRoom.players.length}/${currentRoom.maxPlayers} pemain siap. Bagikan kode ${currentRoom.code} atau link undangan.`;
+      const hostPlayer = currentRoom.players.find((p) => p.id === currentRoom.hostId);
+      els.waitingText.textContent = isHost
+        ? `${currentRoom.players.length}/${currentRoom.maxPlayers} pemain siap. Bagikan kode ${currentRoom.code} atau tekan Mulai Permainan.`
+        : `Kamu sudah bergabung (${currentRoom.players.length}/${currentRoom.maxPlayers} pemain). Permainan akan langsung dimulai saat ${hostPlayer?.username ?? "pembuat ruang"} menekan Mulai Permainan.`;
       els.startGameBtn.hidden = !isHost;
       els.startGameBtn.disabled = currentRoom.players.length < 2;
     }

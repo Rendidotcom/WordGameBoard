@@ -373,7 +373,21 @@ function getCandidate() {
     throw new Error("Tile baru harus sejajar dalam satu baris atau kolom.");
   }
 
-  const horizontal = rows.size === 1;
+  let horizontal = rows.size === 1;
+  if (newIndexes.length === 1) {
+    const idx = newIndexes[0];
+    const r = Math.floor(idx / BOARD_SIZE);
+    const c = idx % BOARD_SIZE;
+    const hasHoriz =
+      (c > 0 && boardTiles.has(r * BOARD_SIZE + c - 1)) ||
+      (c < BOARD_SIZE - 1 && boardTiles.has(r * BOARD_SIZE + c + 1));
+    const hasVert =
+      (r > 0 && boardTiles.has((r - 1) * BOARD_SIZE + c)) ||
+      (r < BOARD_SIZE - 1 && boardTiles.has((r + 1) * BOARD_SIZE + c));
+    if (!hasHoriz && hasVert) {
+      horizontal = false;
+    }
+  }
   const coordinate = horizontal
     ? newIndexes.map((index) => index % BOARD_SIZE)
     : newIndexes.map((index) => Math.floor(index / BOARD_SIZE));
@@ -403,7 +417,6 @@ function getCandidate() {
   }
 
   const word = indexes.map((index) => boardTiles.get(index).letter).join("");
-  if (word.length < 2) throw new Error("Kata harus terdiri dari minimal 2 huruf.");
   return { word, indexes };
 }
 
@@ -418,6 +431,12 @@ function updatePreview() {
     }
 
     elements.wordPreview.textContent = candidate.word;
+    if (candidate.word.length < 2) {
+      elements.wordPoints.textContent = "Tambah 1 huruf lagi";
+      elements.submit.disabled = true;
+      return;
+    }
+
     const points = candidate.indexes.reduce(
       (total, index) => total + boardTiles.get(index).value,
       0,

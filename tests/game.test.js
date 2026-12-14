@@ -173,3 +173,51 @@ test("automatically advances multiplayer turn when turn timer expires", async ()
   assert.equal(broadcastedNotice?.type, "timeout");
   assert.equal(broadcastedNotice?.nextUserId, p2.id);
 });
+
+test("supports 1-tile vertical word extension by joined player and credits dashboard wallet", async () => {
+  const host = { id: "u-vext-1", email: "vh@example.com", user_metadata: { username: "HostV" } };
+  const guest = { id: "u-vext-2", email: "vg@example.com", user_metadata: { username: "GuestV" } };
+
+  const room = createRoom(host, { maxPlayers: 2, language: "id" });
+  assert.equal(joinRoom(room.code, guest).ok, true);
+  assert.equal(startRoom(room.code, host.id).ok, true);
+
+  room.players[0].rack = [
+    { letter: "A", value: 1 },
+    { letter: "D", value: 2 },
+    { letter: "A", value: 1 },
+    { letter: "K", value: 5 },
+    { letter: "I", value: 1 },
+    { letter: "N", value: 1 },
+    { letter: "U", value: 1 },
+  ];
+  room.players[1].rack = [
+    { letter: "P", value: 3 },
+    { letter: "I", value: 1 },
+    { letter: "N", value: 1 },
+    { letter: "A", value: 1 },
+    { letter: "T", value: 1 },
+    { letter: "U", value: 1 },
+    { letter: "R", value: 1 },
+  ];
+
+  // Host plays "ADA" horizontally across center (112, 113, 114)
+  const m1 = await submitRoomMove(room.code, host, [
+    { index: CENTER_INDEX, letter: "A" },
+    { index: CENTER_INDEX + 1, letter: "D" },
+    { index: CENTER_INDEX + 2, letter: "A" },
+  ]);
+  assert.equal(m1.ok, true);
+  assert.equal(m1.move.word, "ada");
+
+  // Guest places 1 tile 'P' right above 'A' at (7-1, 7) = 97 to form vertical word "PA" or 'D' above/below:
+  // Wait: let's check "AP" / "DA" / "DI": place 'I' below 'D' (113 + 15 = 128) -> "DI"!
+  const m2 = await submitRoomMove(room.code, guest, [
+    { index: CENTER_INDEX + 1 + 15, letter: "I" },
+  ]);
+  assert.equal(m2.ok, true, m2.error);
+  assert.equal(m2.move.word, "di");
+  assert.ok(m2.move.points > 0);
+  assert.equal(getPlayerWallet(guest).totalPoints, m2.move.points);
+});
+

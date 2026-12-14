@@ -19,6 +19,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html {
   min-width: 320px;
   background: var(--cream);
@@ -1158,6 +1162,20 @@ button:disabled {
   font-weight: 800;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+
+.board-card.my-turn-active {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgb(41 72 184 / 14%), 0 18px 45px rgb(25 35 50 / 8%);
+}
+
+.panel.my-turn-active {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgb(41 72 184 / 12%), 0 18px 45px rgb(25 35 50 / 8%);
+}
+
+.rack.rack-waiting {
+  opacity: 0.65;
 }
 
 @media (max-width: 1020px) {

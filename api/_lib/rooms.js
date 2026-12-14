@@ -431,7 +431,21 @@ export async function submitRoomMove(code, user, placements) {
     });
   }
 
-  const horizontal = rows.size === 1;
+  let horizontal = rows.size === 1;
+  if (normalizedPlacements.length === 1) {
+    const idx = normalizedPlacements[0].index;
+    const r = Math.floor(idx / BOARD_SIZE);
+    const c = idx % BOARD_SIZE;
+    const hasHoriz =
+      (c > 0 && tempBoard.has(r * BOARD_SIZE + c - 1)) ||
+      (c < BOARD_SIZE - 1 && tempBoard.has(r * BOARD_SIZE + c + 1));
+    const hasVert =
+      (r > 0 && tempBoard.has((r - 1) * BOARD_SIZE + c)) ||
+      (r < BOARD_SIZE - 1 && tempBoard.has((r + 1) * BOARD_SIZE + c));
+    if (!hasHoriz && hasVert) {
+      horizontal = false;
+    }
+  }
   const coords = normalizedPlacements.map((p) =>
     horizontal ? p.index % BOARD_SIZE : Math.floor(p.index / BOARD_SIZE),
   );

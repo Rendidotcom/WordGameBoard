@@ -229,6 +229,9 @@ function createMockClient(accessToken = null) {
           points: addedPoints,
           created_at: new Date().toISOString(),
         });
+        const extras = getOrCreateExtras(p_user_id);
+        extras.lastKnownBasePoints = profile.points;
+        persistToDisk();
 
         return {
           data: [

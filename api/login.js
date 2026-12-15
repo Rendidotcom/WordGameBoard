@@ -2,6 +2,8 @@ import { isNonEmptyString, requireMethod, sendJson } from "./_lib/http.js";
 import { setSessionCookies } from "./_lib/auth.js";
 import {
   getAuthenticatedClient,
+  getOrCreateFallbackProfile,
+  getPlayerWallet,
   getSupabaseClient,
 } from "./_lib/supabase.js";
 
@@ -20,26 +22,26 @@ export default async function handler(req, res) {
       password,
     });
 
-    if (error || !data.session) {
+    if (error || !data.session || !data.user) {
       return sendJson(res, 401, {
         error: error?.message ?? "Login failed",
       });
     }
 
     const authenticated = getAuthenticatedClient(data.session.access_token);
-    const { data: profile, error: profileError } = await authenticated
+    const { data: profileRow, error: profileError } = await authenticated
       .from("profiles")
       .select("id, username, points")
       .eq("id", data.user.id)
       .maybeSingle();
 
     if (profileError) {
-      return sendJson(res, 500, { error: "Unable to load user profile" });
+      console.warn("Supabase profile lookup failed, using fallback:", profileError.message);
     }
 
-    if (!profile) {
-      return sendJson(res, 500, { error: "User profile not found" });
-    }
+    const profile = profileRow ?? getOrCreateFallbackProfile(data.user);
+    const basePoints = typeof profileRow?.points === "number" ? profileRow.points : null;
+    const wallet = getPlayerWallet(data.user, basePoints);
 
     setSessionCookies(req, res, data.session);
 
@@ -49,7 +51,8 @@ export default async function handler(req, res) {
         id: data.user.id,
         email: data.user.email,
         username: profile.username,
-        points: profile.points,
+        points: wallet.totalPoints,
+        availablePoints: wallet.availablePoints,
       },
     });
   } catch (error) {

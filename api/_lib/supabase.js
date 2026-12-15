@@ -1,31 +1,728 @@
 import { createClient } from "@supabase/supabase-js";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { calculateScrabblePoints, normalizeWord } from "./game.js";
 
-let client;
+// In-memory fallback store used when Supabase env vars are not configured
+const mockStore = {
+  usersByEmail: new Map(),
+  usersById: new Map(),
+  sessionsByAccessToken: new Map(),
+  sessionsByRefreshToken: new Map(),
+  profiles: new Map(),
+  moves: [],
+};
+
+function hashPassword(password) {
+  return crypto.createHash("sha256").update(password).digest("hex");
+}
+
+function createMockSession(user) {
+  const accessToken = `mock_access_${crypto.randomUUID()}`;
+  const refreshToken = `mock_refresh_${crypto.randomUUID()}`;
+  const session = {
+    access_token: accessToken,
+    refresh_token: refreshToken,
+    expires_in: 3600,
+    user: { id: user.id, email: user.email },
+  };
+  mockStore.sessionsByAccessToken.set(accessToken, session);
+  mockStore.sessionsByRefreshToken.set(refreshToken, session);
+  return session;
+}
+
+function createMockQuery(tableName, accessToken) {
+  const filters = [];
+  let orderConfig = null;
+  let limitCount = null;
+
+  const builder = {
+    select() {
+      return builder;
+    },
+    eq(column, value) {
+      filters.push((row) => row[column] === value);
+      return builder;
+    },
+    order(column, options = {}) {
+      orderConfig = { column, ascending: options.ascending !== false };
+      return builder;
+    },
+    limit(count) {
+      limitCount = count;
+      return builder;
+    },
+    async maybeSingle() {
+      const result = await execute();
+      return { data: result.data[0] ?? null, error: null };
+    },
+    async single() {
+      const result = await execute();
+      if (!result.data[0]) {
+        return { data: null, error: new Error("Row not found") };
+      }
+      return { data: result.data[0], error: null };
+    },
+    then(resolve, reject) {
+      return execute().then(resolve, reject);
+    },
+  };
+
+  async function execute() {
+    const session = accessToken
+      ? mockStore.sessionsByAccessToken.get(accessToken)
+      : null;
+    if (!session) {
+      return { data: [], error: new Error("Unauthorized") };
+    }
+
+    let rows = [];
+    if (tableName === "profiles") {
+      rows = [...mockStore.profiles.values()].filter(
+        (profile) => profile.id === session.user.id,
+      );
+    } else if (tableName === "game_moves") {
+      rows = mockStore.moves.filter(
+        (move) => move.user_id === session.user.id,
+      );
+    }
+
+    for (const predicate of filters) {
+      rows = rows.filter(predicate);
+    }
+
+    if (orderConfig) {
+      const { column, ascending } = orderConfig;
+      rows = [...rows].sort((a, b) => {
+        if (a[column] === b[column]) return 0;
+        const cmp = a[column] < b[column] ? -1 : 1;
+        return ascending ? cmp : -cmp;
+      });
+    }
+
+    if (typeof limitCount === "number") {
+      rows = rows.slice(0, limitCount);
+    }
+
+    return { data: rows.map((row) => ({ ...row })), error: null };
+  }
+
+  return builder;
+}
+
+function createMockClient(accessToken = null) {
+  return {
+    auth: {
+      async signUp({ email, password, options }) {
+        const normalizedEmail = email.trim().toLowerCase();
+        if (mockStore.usersByEmail.has(normalizedEmail)) {
+          return {
+            data: { user: null, session: null },
+            error: new Error("User already registered"),
+          };
+        }
+
+        const id = crypto.randomUUID();
+        const username =
+          options?.data?.username?.trim() || normalizedEmail.split("@")[0] || "Player";
+        const userRecord = {
+          id,
+          email: normalizedEmail,
+          passwordHash: hashPassword(password),
+        };
+        mockStore.usersByEmail.set(normalizedEmail, userRecord);
+        mockStore.usersById.set(id, userRecord);
+        mockStore.profiles.set(id, {
+          id,
+          username,
+          points: 0,
+        });
+
+        const session = createMockSession(userRecord);
+        persistToDisk();
+        return {
+          data: {
+            user: { id, email: normalizedEmail },
+            session,
+          },
+          error: null,
+        };
+      },
+
+      async signInWithPassword({ email, password }) {
+        const normalizedEmail = email.trim().toLowerCase();
+        const userRecord = mockStore.usersByEmail.get(normalizedEmail);
+        if (!userRecord || userRecord.passwordHash !== hashPassword(password)) {
+          return {
+            data: { user: null, session: null },
+            error: new Error("Invalid login credentials"),
+          };
+        }
+
+        const session = createMockSession(userRecord);
+        persistToDisk();
+        return {
+          data: {
+            user: { id: userRecord.id, email: userRecord.email },
+            session,
+          },
+          error: null,
+        };
+      },
+
+      async getUser(token) {
+        const session = mockStore.sessionsByAccessToken.get(token);
+        if (!session) {
+          return { data: { user: null }, error: new Error("Invalid session") };
+        }
+        return { data: { user: session.user }, error: null };
+      },
+
+      async refreshSession({ refresh_token }) {
+        const existing = mockStore.sessionsByRefreshToken.get(refresh_token);
+        if (!existing) {
+          return {
+            data: { user: null, session: null },
+            error: new Error("Invalid refresh token"),
+          };
+        }
+        const session = createMockSession(existing.user);
+        persistToDisk();
+        return {
+          data: { user: session.user, session },
+          error: null,
+        };
+      },
+    },
+
+    from(tableName) {
+      return createMockQuery(tableName, accessToken);
+    },
+
+    async rpc(fnName, params) {
+      const session = accessToken
+        ? mockStore.sessionsByAccessToken.get(accessToken)
+        : null;
+      if (!session) {
+        return { data: null, error: new Error("Unauthorized") };
+      }
+
+      if (fnName === "submit_word") {
+        const { p_user_id, p_word } = params ?? {};
+        if (!p_user_id || p_user_id !== session.user.id) {
+          return { data: null, error: new Error("Unauthorized") };
+        }
+        getOrCreateFallbackProfile(session.user);
+        const profile = mockStore.profiles.get(p_user_id);
+        if (!profile) {
+          return { data: null, error: new Error("Profile not found") };
+        }
+
+        const normalized = normalizeWord(p_word);
+        const addedPoints = calculateScrabblePoints(normalized);
+        profile.points += addedPoints;
+        const moveId = crypto.randomUUID();
+        mockStore.moves.push({
+          id: moveId,
+          user_id: p_user_id,
+          word: normalized,
+          points: addedPoints,
+          mode: "solo",
+          created_at: new Date().toISOString(),
+        });
+        const extras = getOrCreateExtras(p_user_id);
+        extras.lastKnownBasePoints = profile.points;
+        persistToDisk();
+
+        return {
+          data: [
+            {
+              move_id: moveId,
+              word: normalized,
+              points: addedPoints,
+              total_points: profile.points,
+            },
+          ],
+          error: null,
+        };
+      }
+
+      return { data: null, error: new Error(`Unknown RPC function: ${fnName}`) };
+    },
+  };
+}
+
+let realClient;
+let mockClientInstance;
+let supabaseUnavailable = false;
+
+function isNetworkFailure(error) {
+  if (!error) return false;
+  const name = String(error.name ?? "");
+  const message = String(error.message ?? "");
+  return (
+    name === "AuthRetryableFetchError" ||
+    message.includes("fetch failed") ||
+    message.includes("ECONNREFUSED") ||
+    message.includes("ENOTFOUND")
+  );
+}
+
+function getMockClientSingleton() {
+  mockClientInstance ??= createMockClient();
+  return mockClientInstance;
+}
+
+function wrapSupabaseClient(supabase) {
+  const mock = getMockClientSingleton();
+
+  return {
+    auth: {
+      async signUp(args) {
+        if (supabaseUnavailable) return mock.auth.signUp(args);
+        try {
+          const result = await supabase.auth.signUp(args);
+          if (isNetworkFailure(result.error)) {
+            console.warn("[AI Studio] Supabase unreachable — using in-memory mock store");
+            supabaseUnavailable = true;
+            return mock.auth.signUp(args);
+          }
+          return result;
+        } catch (error) {
+          if (isNetworkFailure(error)) {
+            console.warn("[AI Studio] Supabase unreachable — using in-memory mock store");
+            supabaseUnavailable = true;
+            return mock.auth.signUp(args);
+          }
+          throw error;
+        }
+      },
+
+      async signInWithPassword(args) {
+        if (supabaseUnavailable) return mock.auth.signInWithPassword(args);
+        try {
+          const result = await supabase.auth.signInWithPassword(args);
+          if (isNetworkFailure(result.error)) {
+            console.warn("[AI Studio] Supabase unreachable — using in-memory mock store");
+            supabaseUnavailable = true;
+            return mock.auth.signInWithPassword(args);
+          }
+          return result;
+        } catch (error) {
+          if (isNetworkFailure(error)) {
+            console.warn("[AI Studio] Supabase unreachable — using in-memory mock store");
+            supabaseUnavailable = true;
+            return mock.auth.signInWithPassword(args);
+          }
+          throw error;
+        }
+      },
+
+      async getUser(token) {
+        if (supabaseUnavailable || String(token ?? "").startsWith("mock_access_")) {
+          return mock.auth.getUser(token);
+        }
+        try {
+          const result = await supabase.auth.getUser(token);
+          if (isNetworkFailure(result.error)) {
+            supabaseUnavailable = true;
+            return mock.auth.getUser(token);
+          }
+          return result;
+        } catch (error) {
+          if (isNetworkFailure(error)) {
+            supabaseUnavailable = true;
+            return mock.auth.getUser(token);
+          }
+          throw error;
+        }
+      },
+
+      async refreshSession(args) {
+        if (
+          supabaseUnavailable ||
+          String(args?.refresh_token ?? "").startsWith("mock_refresh_")
+        ) {
+          return mock.auth.refreshSession(args);
+        }
+        try {
+          const result = await supabase.auth.refreshSession(args);
+          if (isNetworkFailure(result.error)) {
+            supabaseUnavailable = true;
+            return mock.auth.refreshSession(args);
+          }
+          return result;
+        } catch (error) {
+          if (isNetworkFailure(error)) {
+            supabaseUnavailable = true;
+            return mock.auth.refreshSession(args);
+          }
+          throw error;
+        }
+      },
+    },
+
+    from(tableName) {
+      return supabase.from(tableName);
+    },
+
+    rpc(fnName, params) {
+      return supabase.rpc(fnName, params);
+    },
+  };
+}
 
 function getConfiguration() {
   const url = process.env.SUPABASE_URL;
   const anonKey = process.env.SUPABASE_ANON_KEY;
 
   if (!url || !anonKey) {
-    throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY must be configured");
+    return null;
   }
 
   return { url, anonKey };
 }
 
 export function getSupabaseClient() {
-  const { url, anonKey } = getConfiguration();
-  client ??= createClient(url, anonKey);
-  return client;
+  const config = getConfiguration();
+  if (!config || supabaseUnavailable) {
+    if (!mockClientInstance) {
+      console.warn(
+        "[AI Studio] SUPABASE_URL / SUPABASE_ANON_KEY not available — using in-memory mock store",
+      );
+    }
+    return getMockClientSingleton();
+  }
+  if (!realClient) {
+    realClient = wrapSupabaseClient(createClient(config.url, config.anonKey));
+  }
+  return realClient;
 }
 
 export function getAuthenticatedClient(accessToken) {
-  const { url, anonKey } = getConfiguration();
-  return createClient(url, anonKey, {
+  const config = getConfiguration();
+  if (
+    !config ||
+    supabaseUnavailable ||
+    String(accessToken ?? "").startsWith("mock_access_")
+  ) {
+    return createMockClient(accessToken);
+  }
+  return createClient(config.url, config.anonKey, {
     global: {
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
     },
   });
+}
+
+const accountExtras = new Map();
+
+let persistFilePath = null;
+
+function getDefaultPersistencePath() {
+  return path.join(process.cwd(), ".data", "wordgameboard-state.json");
+}
+
+function persistToDisk() {
+  if (!persistFilePath) return;
+  try {
+    fs.mkdirSync(path.dirname(persistFilePath), { recursive: true });
+    const payload = {
+      users: [...mockStore.usersByEmail.values()],
+      sessions: [...mockStore.sessionsByAccessToken.values()],
+      profiles: [...mockStore.profiles.values()],
+      moves: mockStore.moves.slice(-500),
+      accountExtras: [...accountExtras.entries()],
+    };
+    const serialized = JSON.stringify(payload);
+    const tmpPath = `${persistFilePath}.tmp.${process.pid}`;
+    try {
+      fs.writeFileSync(tmpPath, serialized, "utf8");
+      fs.renameSync(tmpPath, persistFilePath);
+    } catch {
+      fs.writeFileSync(persistFilePath, serialized, "utf8");
+    }
+  } catch {
+    // Ignore disk persistence errors in read-only environments
+  }
+}
+
+export function enableDiskPersistence(
+  filePath = getDefaultPersistencePath(),
+) {
+  if (persistFilePath === filePath) return;
+  persistFilePath = filePath;
+  try {
+    const legacyPath = path.join(os.tmpdir(), "wordgameboard-state.json");
+    const sourcePath = fs.existsSync(persistFilePath)
+      ? persistFilePath
+      : fs.existsSync(legacyPath)
+        ? legacyPath
+        : null;
+    if (!sourcePath) return;
+    const raw = fs.readFileSync(sourcePath, "utf8");
+    const parsed = JSON.parse(raw);
+    for (const u of parsed.users ?? []) {
+      if (u?.email && u?.id) {
+        mockStore.usersByEmail.set(u.email, u);
+        mockStore.usersById.set(u.id, u);
+      }
+    }
+    for (const s of parsed.sessions ?? []) {
+      if (s?.access_token && s?.refresh_token) {
+        mockStore.sessionsByAccessToken.set(s.access_token, s);
+        mockStore.sessionsByRefreshToken.set(s.refresh_token, s);
+      }
+    }
+    for (const p of parsed.profiles ?? []) {
+      if (p?.id) mockStore.profiles.set(p.id, p);
+    }
+    if (Array.isArray(parsed.moves)) {
+      for (const m of parsed.moves) {
+        if (m?.id && !mockStore.moves.some((x) => x.id === m.id)) {
+          mockStore.moves.push(m);
+        }
+      }
+    }
+    for (const [userId, extras] of parsed.accountExtras ?? []) {
+      if (userId && extras && !accountExtras.has(userId)) {
+        accountExtras.set(userId, extras);
+      }
+    }
+  } catch {
+    // Ignore corrupt or missing cache file
+  }
+}
+
+const isTestProcess =
+  Boolean(process.env.NODE_TEST_CONTEXT) ||
+  process.argv.some((arg) => arg.includes("test"));
+if (!isTestProcess) {
+  enableDiskPersistence();
+}
+
+function getOrCreateExtras(userId) {
+  let extras = accountExtras.get(userId);
+  if (!extras) {
+    extras = {
+      bonusPoints: 0,
+      fallbackSoloPoints: 0,
+      lastKnownBasePoints: null,
+      spentPoints: 0,
+      unlockedRewards: [],
+      equippedEmblem: null,
+      matchesPlayed: 0,
+      multiplayerWins: 0,
+      recentMoves: [],
+    };
+    accountExtras.set(userId, extras);
+  }
+  if (typeof extras.fallbackSoloPoints !== "number") {
+    extras.fallbackSoloPoints = 0;
+  }
+  return extras;
+}
+
+export function getOrCreateFallbackProfile(user) {
+  let profile = mockStore.profiles.get(user.id);
+  if (!profile) {
+    const metaUsername =
+      typeof user.user_metadata?.username === "string"
+        ? user.user_metadata.username.trim()
+        : "";
+    const emailPrefix =
+      typeof user.email === "string" && user.email.includes("@")
+        ? user.email.split("@")[0]
+        : "";
+    profile = {
+      id: user.id,
+      username: metaUsername || emailPrefix || "Player",
+      points: 0,
+    };
+    mockStore.profiles.set(user.id, profile);
+    persistToDisk();
+  }
+  return { ...profile };
+}
+
+export function getFallbackMoves(userId, limit = 30) {
+  const extras = getOrCreateExtras(userId);
+  const combined = [...mockStore.moves, ...extras.recentMoves]
+    .filter((move) => move.user_id === userId);
+  const seen = new Set();
+  return combined
+    .filter((move) => {
+      if (seen.has(move.id)) return false;
+      seen.add(move.id);
+      return true;
+    })
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+    .slice(0, limit)
+    .map((move) => ({ ...move }));
+}
+
+export function recordFallbackMove(user, word, language = "en", customPoints = null, mode = "solo", roomCode = null) {
+  const profile = mockStore.profiles.get(user.id) ?? getOrCreateFallbackProfile(user);
+  const normalized = normalizeWord(word);
+  const addedPoints = typeof customPoints === "number" && customPoints > 0
+    ? customPoints
+    : calculateScrabblePoints(normalized);
+  const extras = getOrCreateExtras(user.id);
+  if (mode === "multiplayer") {
+    extras.bonusPoints += addedPoints;
+  } else {
+    extras.fallbackSoloPoints += addedPoints;
+  }
+  const move = {
+    id: crypto.randomUUID(),
+    user_id: user.id,
+    word: normalized,
+    points: addedPoints,
+    language,
+    mode,
+    room_code: roomCode,
+    created_at: new Date().toISOString(),
+  };
+  extras.recentMoves.push(move);
+  persistToDisk();
+  const wallet = getPlayerWallet(user);
+  return {
+    move,
+    word: normalized,
+    points: addedPoints,
+    total_points: wallet.totalPoints,
+    wallet,
+    language,
+    mode,
+  };
+}
+
+export function getPlayerWallet(user, basePoints = null) {
+  const profile = getOrCreateFallbackProfile(user);
+  const extras = getOrCreateExtras(user.id);
+  if (typeof basePoints === "number") {
+    extras.lastKnownBasePoints = Math.max(extras.lastKnownBasePoints ?? 0, basePoints);
+  }
+  const effectiveBase =
+    typeof basePoints === "number"
+      ? Math.max(basePoints, extras.lastKnownBasePoints ?? 0)
+      : typeof extras.lastKnownBasePoints === "number"
+        ? extras.lastKnownBasePoints
+        : profile.points;
+  const totalPoints = effectiveBase + extras.fallbackSoloPoints + extras.bonusPoints;
+  const availablePoints = Math.max(0, totalPoints - extras.spentPoints);
+  return {
+    totalPoints,
+    spentPoints: extras.spentPoints,
+    availablePoints,
+    unlockedRewards: [...extras.unlockedRewards],
+    equippedEmblem: extras.equippedEmblem,
+    matchesPlayed: extras.matchesPlayed,
+    multiplayerWins: extras.multiplayerWins,
+  };
+}
+
+export function creditMultiplayerPoints(user, { word, points, language = "id", roomCode = null, moveId = null }) {
+  const normalized = normalizeWord(word);
+  const addedPoints = Math.max(1, Math.round(points));
+  getOrCreateFallbackProfile(user);
+  const extras = getOrCreateExtras(user.id);
+  extras.bonusPoints += addedPoints;
+
+  const move = {
+    id: moveId || crypto.randomUUID(),
+    user_id: user.id,
+    word: normalized,
+    points: addedPoints,
+    language,
+    mode: "multiplayer",
+    room_code: roomCode,
+    created_at: new Date().toISOString(),
+  };
+  extras.recentMoves.push(move);
+  persistToDisk();
+  return {
+    move,
+    wallet: getPlayerWallet(user),
+  };
+}
+
+export function annotateSoloMoveMetadata(user, { moveId = null, word, points, language = "id" }) {
+  const normalized = normalizeWord(word);
+  const existing = moveId
+    ? mockStore.moves.find((m) => m.id === moveId && m.user_id === user.id)
+    : [...mockStore.moves]
+        .reverse()
+        .find((m) => m.user_id === user.id && m.word === normalized && !m.language);
+  if (existing) {
+    existing.language = language;
+    existing.mode = "solo";
+  } else {
+    const extras = getOrCreateExtras(user.id);
+    const id = moveId || crypto.randomUUID();
+    if (!extras.recentMoves.some((m) => m.id === id)) {
+      extras.recentMoves.push({
+        id,
+        user_id: user.id,
+        word: normalized,
+        points: Math.max(1, Math.round(points || calculateScrabblePoints(normalized))),
+        language,
+        mode: "solo",
+        room_code: null,
+        created_at: new Date().toISOString(),
+      });
+    }
+  }
+  persistToDisk();
+}
+
+export function redeemPlayerReward(user, reward, basePoints = null) {
+  const extras = getOrCreateExtras(user.id);
+  if (extras.unlockedRewards.some((entry) => entry.rewardId === reward.id)) {
+    return { ok: false, error: "Hadiah ini sudah dimiliki" };
+  }
+  const wallet = getPlayerWallet(user, basePoints);
+  if (wallet.availablePoints < reward.cost) {
+    return {
+      ok: false,
+      error: `Poin belum cukup. Butuh ${reward.cost} poin, tersisa ${wallet.availablePoints} poin.`,
+    };
+  }
+  extras.spentPoints += reward.cost;
+  extras.unlockedRewards.push({
+    rewardId: reward.id,
+    unlockedAt: new Date().toISOString(),
+  });
+  if (reward.category === "emblem" && !extras.equippedEmblem) {
+    extras.equippedEmblem = reward.id;
+  }
+  persistToDisk();
+  return { ok: true, wallet: getPlayerWallet(user, basePoints) };
+}
+
+export function equipPlayerEmblem(user, rewardId) {
+  const extras = getOrCreateExtras(user.id);
+  if (rewardId === null) {
+    extras.equippedEmblem = null;
+    persistToDisk();
+    return { ok: true, equippedEmblem: null };
+  }
+  const owned = extras.unlockedRewards.some((entry) => entry.rewardId === rewardId);
+  if (!owned) {
+    return { ok: false, error: "Emblem belum ditukarkan" };
+  }
+  extras.equippedEmblem = rewardId;
+  persistToDisk();
+  return { ok: true, equippedEmblem: rewardId };
+}
+
+export function recordMatchCompletion(userId, won = false) {
+  const extras = getOrCreateExtras(userId);
+  extras.matchesPlayed += 1;
+  if (won) extras.multiplayerWins += 1;
+  persistToDisk();
 }

@@ -64,7 +64,9 @@ create policy "Users can read their redemptions"
   on public.reward_redemptions for select
   using ((select auth.uid()) = user_id);
 
-create or replace function public.redeem_points(p_user_id uuid, p_reward_id text)
+drop function if exists public.redeem_points(uuid, text);
+
+create function public.redeem_points(p_user_id uuid, p_reward_id text)
 returns table (
   redemption_id uuid,
   reward_id text,
@@ -76,7 +78,9 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
+#variable_conflict use_column
 declare
+  v_reward_id text;
   selected_name text;
   selected_cost integer;
   new_redemption_id uuid;
@@ -87,7 +91,9 @@ begin
     raise exception 'Unauthorized';
   end if;
 
-  selected_name := case lower(trim(coalesce(p_reward_id, '')))
+  v_reward_id := lower(trim(coalesce(p_reward_id, '')));
+
+  selected_name := case v_reward_id
     when 'emblem-id-sastrawan' then 'Emblem Sastrawan Nusantara'
     when 'emblem-en-explorer' then 'Emblem English Explorer'
     when 'emblem-su-pangreka' then 'Emblem Pangreka Basa Sunda'
@@ -105,7 +111,7 @@ begin
     when 'fun-sound-fanfare' then 'Efek Nada Kemenangan & Klik Papan'
     else null
   end;
-  selected_cost := case lower(trim(coalesce(p_reward_id, '')))
+  selected_cost := case v_reward_id
     when 'emblem-id-sastrawan' then 25
     when 'emblem-en-explorer' then 25
     when 'emblem-su-pangreka' then 30
@@ -128,37 +134,31 @@ begin
     raise exception 'Reward not found';
   end if;
 
+  perform 1 from public.profiles pr where pr.id = p_user_id for update;
+
   select count(*) into already_owned
-  from public.reward_redemptions
-  where user_id = p_user_id and reward_id = lower(trim(p_reward_id));
+  from public.reward_redemptions rr
+  where rr.user_id = p_user_id and rr.reward_id = v_reward_id;
   if already_owned > 0 then
     raise exception 'Reward already owned';
   end if;
 
-  insert into public.reward_redemptions (
-    user_id, reward_id, reward_name, cost_points
-  )
-  values (
-    p_user_id, lower(trim(p_reward_id)), selected_name, selected_cost
-  )
-  returning id into new_redemption_id;
-
   select
-    coalesce((select points from public.profiles where id = p_user_id), 0)
-    - coalesce((select sum(cost_points) from public.reward_redemptions where user_id = p_user_id), 0)
+    coalesce((select pr.points from public.profiles pr where pr.id = p_user_id), 0)
+    - coalesce((select sum(rr.cost_points) from public.reward_redemptions rr where rr.user_id = p_user_id), 0)
   into new_total;
-  if new_total < 0 then
-    delete from public.reward_redemptions where id = new_redemption_id;
+  if new_total < selected_cost then
     raise exception 'Insufficient points';
   end if;
 
+  insert into public.reward_redemptions (user_id, reward_id, reward_name, cost_points)
+  values (p_user_id, v_reward_id, selected_name, selected_cost)
+  returning id into new_redemption_id;
+
+  new_total := new_total - selected_cost;
+
   return query
-    select
-      new_redemption_id,
-      lower(trim(p_reward_id)),
-      selected_name,
-      selected_cost,
-      new_total;
+    select new_redemption_id, v_reward_id, selected_name, selected_cost, new_total;
 end;
 $$;
 
@@ -166,7 +166,9 @@ revoke all on function public.redeem_points(uuid, text) from public;
 revoke all on function public.redeem_points(uuid, text) from authenticated;
 grant execute on function public.redeem_points(uuid, text) to authenticated;
 
-create or replace function public.credit_points(
+drop function if exists public.credit_points(uuid, uuid, text, integer, text, text, text);
+
+create function public.credit_points(
   p_user_id uuid,
   p_move_id uuid,
   p_word text,
@@ -185,6 +187,7 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
+#variable_conflict use_column
 declare
   normalized_word text;
   safe_move_id uuid;
@@ -215,14 +218,14 @@ begin
   on conflict (id) do nothing;
 
   if found then
-    update public.profiles
-    set points = points + p_points, updated_at = now()
-    where id = p_user_id
-    returning points into new_total;
+    update public.profiles pr
+    set points = pr.points + p_points, updated_at = now()
+    where pr.id = p_user_id
+    returning pr.points into new_total;
   else
-    select points into new_total
-    from public.profiles
-    where id = p_user_id;
+    select pr.points into new_total
+    from public.profiles pr
+    where pr.id = p_user_id;
   end if;
 
   if new_total is null then

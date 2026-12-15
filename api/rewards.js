@@ -11,14 +11,21 @@ import {
 
 async function getProfileSnapshot(authenticated) {
   const client = getUserClient(authenticated.accessToken);
-  const { data: profileRow, error } = await client
-    .from("profiles")
-    .select("points, equipped_emblem")
-    .eq("id", authenticated.user.id)
-    .maybeSingle();
+  const [{ data: profileRow, error }, { data: emblemRow }] = await Promise.all([
+    client
+      .from("profiles")
+      .select("points")
+      .eq("id", authenticated.user.id)
+      .maybeSingle(),
+    client
+      .from("profiles")
+      .select("equipped_emblem")
+      .eq("id", authenticated.user.id)
+      .maybeSingle(),
+  ]);
   return {
     basePoints: !error && typeof profileRow?.points === "number" ? profileRow.points : null,
-    equippedEmblem: !error ? (profileRow?.equipped_emblem ?? null) : null,
+    equippedEmblem: emblemRow?.equipped_emblem ?? null,
   };
 }
 

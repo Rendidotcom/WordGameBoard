@@ -1,4 +1,4 @@
-import { getProfile, logout } from "./auth.js?v=6";
+import { getProfile, logout, syncAccount } from "./auth.js?v=6";
 import { createMultiplayerController } from "./multiplayer-ui.js?v=6";
 import { createRewardsController, playCelebrationChime } from "./rewards-ui.js?v=6";
 
@@ -552,6 +552,7 @@ function renderBoard() {
 
 function renderRack() {
   elements.rack.replaceChildren();
+  elements.board?.classList.toggle("has-selected-tile", selectedRackIndex !== null);
   rack.forEach((tile, index) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -852,6 +853,34 @@ async function submitWord() {
   }
 }
 
+let lastAutoSyncSig = "";
+async function syncPendingLocalMoves(serverUser, serverMoves = []) {
+  if (!serverUser?.id || !latestMoves.length) return;
+  const serverIds = new Set((serverMoves ?? []).map((m) => m.id));
+  const hasUnsyncedMove = latestMoves.some((m) => m?.id && !serverIds.has(m.id));
+  const serverPoints = Number(serverUser?.points ?? 0);
+  const localPoints = Number(profile?.points ?? 0);
+  if (!hasUnsyncedMove && serverPoints >= localPoints) return;
+
+  const sig = `${serverUser.id}:${latestMoves.length}:${localPoints}:${serverPoints}`;
+  if (sig === lastAutoSyncSig) return;
+  lastAutoSyncSig = sig;
+
+  try {
+    const synced = await syncAccount(latestMoves);
+    if (synced?.wallet) {
+      applyWalletToProfile(synced.wallet);
+    }
+    if (Array.isArray(synced?.moves) && synced.moves.length) {
+      latestMoves = dedupeAndSortMoves(latestMoves, synced.moves);
+      saveAccountSnapshot(profile, latestMoves);
+      renderHistory(latestMoves);
+    }
+  } catch {
+    // Ignore transient sync failures; will retry on next refresh
+  }
+}
+
 async function initialize() {
   try {
     const [data] = await Promise.all([
@@ -868,6 +897,8 @@ async function initialize() {
     tileBag = buildTileBag(selectedLanguage);
     rack = drawTiles(RACK_SIZE);
     renderAll();
+
+    void syncPendingLocalMoves(data.user, data.moves ?? []);
 
     const roomParam = new URLSearchParams(window.location.search).get("room");
     if (roomParam) {

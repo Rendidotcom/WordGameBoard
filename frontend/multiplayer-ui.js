@@ -949,6 +949,7 @@ export function createMultiplayerController({
     const rackPanel = els.rack.closest(".panel");
     boardCard?.classList.toggle("my-turn-active", myTurn);
     rackPanel?.classList.toggle("my-turn-active", myTurn);
+    els.board?.classList.toggle("has-selected-tile", myTurn && selectedRackIdx !== null);
     els.rack.classList.toggle(
       "rack-waiting",
       currentRoom.status === "PLAYING" && !myTurn,

@@ -17,25 +17,34 @@ export default async function handler(req, res) {
     }
 
     const client = getUserClient(authenticated.accessToken);
-    const [{ data: profileRow, error: profileError }, { data: moveRows, error: movesError }, { data: redemptionRows, error: redemptionError }] =
-      await Promise.all([
-        client
-          .from("profiles")
-          .select("id, username, points, equipped_emblem")
-          .eq("id", authenticated.user.id)
-          .maybeSingle(),
-        client
-          .from("game_moves")
-          .select("id, word, points, created_at")
-          .eq("user_id", authenticated.user.id)
-          .order("created_at", { ascending: false })
-          .limit(100),
-        client
-          .from("reward_redemptions")
-          .select("reward_id, cost_points, created_at")
-          .eq("user_id", authenticated.user.id)
-          .order("created_at", { ascending: false }),
-      ]);
+    const [
+      { data: profileRow, error: profileError },
+      { data: emblemRow },
+      { data: moveRows, error: movesError },
+      { data: redemptionRows, error: redemptionError },
+    ] = await Promise.all([
+      client
+        .from("profiles")
+        .select("id, username, points")
+        .eq("id", authenticated.user.id)
+        .maybeSingle(),
+      client
+        .from("profiles")
+        .select("equipped_emblem")
+        .eq("id", authenticated.user.id)
+        .maybeSingle(),
+      client
+        .from("game_moves")
+        .select("id, word, points, created_at")
+        .eq("user_id", authenticated.user.id)
+        .order("created_at", { ascending: false })
+        .limit(100),
+      client
+        .from("reward_redemptions")
+        .select("reward_id, cost_points, created_at")
+        .eq("user_id", authenticated.user.id)
+        .order("created_at", { ascending: false }),
+    ]);
 
     if (profileError) {
       console.warn("Supabase profile query failed, using fallback:", profileError.message);
@@ -48,7 +57,7 @@ export default async function handler(req, res) {
     }
 
     const profile = profileRow ?? getOrCreateFallbackProfile(authenticated.user);
-    const basePoints = typeof profileRow?.points === "number" ? profileRow.points : null;
+    const basePoints = !profileError && typeof profileRow?.points === "number" ? profileRow.points : null;
     const wallet = getPlayerWallet(authenticated.user, basePoints);
     const remoteSpentPoints = !redemptionError && Array.isArray(redemptionRows)
       ? redemptionRows.reduce((sum, row) => sum + Number(row.cost_points ?? 0), 0)
@@ -96,7 +105,7 @@ export default async function handler(req, res) {
         points: persistentTotalPoints,
         availablePoints: persistentAvailablePoints,
         spentPoints: persistentSpentPoints,
-        equippedEmblem: profileRow?.equipped_emblem ?? wallet.equippedEmblem,
+        equippedEmblem: emblemRow?.equipped_emblem ?? wallet.equippedEmblem,
         unlockedRewards: mergedUnlockedRewards,
         matchesPlayed: wallet.matchesPlayed,
         multiplayerWins: wallet.multiplayerWins,

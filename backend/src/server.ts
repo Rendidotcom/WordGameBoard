@@ -62,6 +62,9 @@ app.get("/api/user", (req, res, next) =>
 app.post("/api/save-score", (req, res, next) =>
   runApi("../../api/save-score.js", req, res, next),
 );
+app.post("/api/sync", (req, res, next) =>
+  runApi("../../api/sync.js", req, res, next),
+);
 app.all("/api/rewards", (req, res, next) =>
   runApi("../../api/rewards.js", req, res, next),
 );

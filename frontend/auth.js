@@ -47,6 +47,13 @@ export function redeemReward(rewardId) {
   });
 }
 
+export function syncAccount(moves) {
+  return apiRequest("/api/sync", {
+    method: "POST",
+    body: JSON.stringify({ moves }),
+  });
+}
+
 export function logout() {
   return apiRequest("/api/logout", { method: "POST" });
 }

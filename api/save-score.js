@@ -68,7 +68,51 @@ export default async function handler(req, res) {
     }
 
     if (error) {
-      console.warn("Supabase submit_word failed, using fallback:", error.message);
+      console.warn("Supabase submit_word failed, trying credit_points fallback:", error.message);
+      const { data: creditData, error: creditError } = await authenticatedClient.rpc(
+        "credit_points",
+        {
+          p_user_id: authenticated.user.id,
+          p_move_id: null,
+          p_word: normalizedWord,
+          p_points: calculateScrabblePoints(normalizedWord),
+          p_language: selectedLanguage,
+          p_mode: "solo",
+          p_room_code: null,
+        },
+      );
+
+      if (!creditError && creditData?.[0]) {
+        annotateSoloMoveMetadata(authenticated.user, {
+          moveId: creditData[0].move_id ?? null,
+          word: creditData[0].word,
+          points: creditData[0].points,
+          language: selectedLanguage,
+        });
+        const wallet = getPlayerWallet(authenticated.user, creditData[0].total_points);
+        const move = {
+          id: creditData[0].move_id ?? `${Date.now()}-${creditData[0].word}`,
+          user_id: authenticated.user.id,
+          word: creditData[0].word,
+          points: creditData[0].points,
+          language: selectedLanguage,
+          mode: "solo",
+          created_at: new Date().toISOString(),
+        };
+        return sendJson(res, 200, {
+          word: creditData[0].word,
+          points: wallet.totalPoints,
+          availablePoints: wallet.availablePoints,
+          addedPoints: creditData[0].points,
+          wallet,
+          move,
+          language: selectedLanguage,
+        });
+      }
+
+      if (creditError) {
+        console.warn("Supabase credit_points failed, using local fallback:", creditError.message);
+      }
     }
 
     const fallback = recordFallbackMove(

@@ -26,9 +26,11 @@ import {
   creditMultiplayerPoints,
   getFallbackMoves,
   getPlayerWallet,
+  getSupabaseClient,
   hydrateValidatedMoves,
   recordFallbackMove,
   redeemPlayerReward,
+  syncMovesToDatabase,
 } from "../api/_lib/supabase.js";
 
 test("normalizes submitted words", () => {
@@ -410,4 +412,48 @@ test("hydrates validated client moves when server state is empty and avoids doub
   const noDouble = hydrateValidatedMoves(user, clientMoves, 32);
   assert.equal(noDouble.totalPoints, 32);
   assert.equal(noDouble.availablePoints, 7);
+});
+
+test("syncs client moves across sessions for the same email/account without double counting", async () => {
+  const supabase = getSupabaseClient();
+  const signUpRes = await supabase.auth.signUp({
+    email: "crossdevice@example.com",
+    password: "password123",
+    options: { data: { username: "CrossDevice" } },
+  });
+  assert.equal(signUpRes.error, null);
+  const phoneUser = signUpRes.data.user;
+  const phoneToken = signUpRes.data.session.access_token;
+
+  // Device A (Phone) records a fallback solo move "ada" (+4) and syncs extra cached moves (+10 + +22 = +32)
+  recordFallbackMove(phoneUser, "ada", "id"); // +4 fallback solo
+  const phoneMoves = [
+    { id: "phone-move-1", word: "rumah", points: 10, language: "id", mode: "solo" },
+    { id: "phone-move-2", word: "quiz", points: 22, language: "en", mode: "solo" },
+  ];
+  const syncedWallet = await syncMovesToDatabase(phoneToken, phoneUser, phoneMoves);
+  assert.equal(syncedWallet.totalPoints, 36);
+  assert.equal(syncedWallet.availablePoints, 36);
+
+  // Device B (Tablet) logs in with the same email
+  const loginRes = await supabase.auth.signInWithPassword({
+    email: "crossdevice@example.com",
+    password: "password123",
+  });
+  assert.equal(loginRes.error, null);
+  assert.equal(loginRes.data.user.id, phoneUser.id);
+
+  // Tablet reads the synced wallet & move history
+  const tabletWallet = getPlayerWallet(loginRes.data.user);
+  assert.equal(tabletWallet.totalPoints, 36);
+  assert.equal(tabletWallet.availablePoints, 36);
+  assert.equal(getFallbackMoves(loginRes.data.user.id, 10).length, 3);
+
+  // Re-syncing the exact same moves does not double count
+  const resyncWallet = await syncMovesToDatabase(
+    loginRes.data.session.access_token,
+    loginRes.data.user,
+    phoneMoves,
+  );
+  assert.equal(resyncWallet.totalPoints, 36);
 });

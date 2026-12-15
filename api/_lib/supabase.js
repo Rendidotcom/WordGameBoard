@@ -252,6 +252,12 @@ function createMockClient(accessToken = null) {
         });
         const extras = getOrCreateExtras(p_user_id);
         extras.lastKnownBasePoints = profile.points;
+        if (extras.hydratedPoints > 0) {
+          extras.hydratedBaseSnapshot = Math.max(
+            extras.hydratedBaseSnapshot ?? 0,
+            profile.points,
+          );
+        }
         persistToDisk();
 
         return {
@@ -620,6 +626,7 @@ function getOrCreateExtras(userId) {
       bonusPoints: 0,
       fallbackSoloPoints: 0,
       hydratedPoints: 0,
+      hydratedBaseSnapshot: 0,
       lastKnownBasePoints: null,
       spentPoints: 0,
       unlockedRewards: [],
@@ -635,6 +642,9 @@ function getOrCreateExtras(userId) {
   }
   if (typeof extras.hydratedPoints !== "number") {
     extras.hydratedPoints = 0;
+  }
+  if (typeof extras.hydratedBaseSnapshot !== "number") {
+    extras.hydratedBaseSnapshot = 0;
   }
   return extras;
 }
@@ -726,7 +736,8 @@ export function getPlayerWallet(user, basePoints = null) {
         ? extras.lastKnownBasePoints
         : profile.points;
   const totalPoints =
-    Math.max(effectiveBase, extras.hydratedPoints ?? 0) +
+    effectiveBase +
+    extras.hydratedPoints +
     extras.fallbackSoloPoints +
     extras.bonusPoints;
   const availablePoints = Math.max(0, totalPoints - extras.spentPoints);
@@ -811,12 +822,16 @@ export function annotateSoloMoveMetadata(user, { moveId = null, word, points, la
   } else {
     const extras = getOrCreateExtras(user.id);
     const id = moveId || crypto.randomUUID();
+    const addedPts = Math.max(1, Math.round(points || calculateScrabblePoints(normalized)));
+    if (extras.hydratedPoints > 0) {
+      extras.hydratedBaseSnapshot += addedPts;
+    }
     if (!extras.recentMoves.some((m) => m.id === id)) {
       extras.recentMoves.push({
         id,
         user_id: user.id,
         word: normalized,
-        points: Math.max(1, Math.round(points || calculateScrabblePoints(normalized))),
+        points: addedPts,
         language,
         mode: "solo",
         room_code: null,
@@ -867,11 +882,24 @@ export function syncExtrasRedemption(user, reward) {
 }
 
 export function hydrateValidatedMoves(user, clientMoves = [], basePoints = null) {
+  getOrCreateFallbackProfile(user);
+  const extras = getOrCreateExtras(user.id);
+
+  if (
+    extras.hydratedPoints > 0 &&
+    typeof basePoints === "number" &&
+    basePoints > extras.hydratedBaseSnapshot
+  ) {
+    const absorbed = basePoints - extras.hydratedBaseSnapshot;
+    extras.hydratedPoints = Math.max(0, extras.hydratedPoints - absorbed);
+    extras.hydratedBaseSnapshot = basePoints;
+    persistToDisk();
+  }
+
   if (!Array.isArray(clientMoves) || !clientMoves.length) {
     return getPlayerWallet(user, basePoints);
   }
-  getOrCreateFallbackProfile(user);
-  const extras = getOrCreateExtras(user.id);
+
   const currentWallet = getPlayerWallet(user, basePoints);
   const existingMoves = getFallbackMoves(user.id, 500);
   const existingIds = new Set(existingMoves.map((m) => m.id));
@@ -924,7 +952,116 @@ export function hydrateValidatedMoves(user, clientMoves = [], basePoints = null)
       extras.recentMoves.push(move);
     }
     extras.hydratedPoints += delta;
+    extras.hydratedBaseSnapshot =
+      typeof basePoints === "number"
+        ? Math.max(basePoints, extras.lastKnownBasePoints ?? 0)
+        : extras.lastKnownBasePoints ?? mockStore.profiles.get(user.id)?.points ?? 0;
     persistToDisk();
+  }
+
+  return getPlayerWallet(user, basePoints);
+}
+
+function toUuidFormat(rawId) {
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (typeof rawId === "string" && uuidRegex.test(rawId.trim())) {
+    return rawId.trim().toLowerCase();
+  }
+  const hex = crypto.createHash("sha256").update(String(rawId ?? "")).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export async function syncMovesToDatabase(accessToken, user, clientMoves = []) {
+  const client = getAuthenticatedClient(accessToken);
+  const { data: profileRow, error: profileError } = await client
+    .from("profiles")
+    .select("points")
+    .eq("id", user.id)
+    .maybeSingle();
+  let basePoints = !profileError && typeof profileRow?.points === "number" ? profileRow.points : null;
+
+  hydrateValidatedMoves(user, clientMoves, basePoints);
+
+  const isRealRemote =
+    Boolean(getConfiguration()) &&
+    !supabaseUnavailable &&
+    Boolean(accessToken) &&
+    !String(accessToken).startsWith("mock_access_");
+
+  if (isRealRemote && Array.isArray(clientMoves) && clientMoves.length > 0) {
+    const { data: existingRows, error: existingErr } = await client
+      .from("game_moves")
+      .select("id")
+      .eq("user_id", user.id)
+      .limit(200);
+    const remoteIds = new Set(
+      (!existingErr && Array.isArray(existingRows) ? existingRows : []).map((r) => r.id),
+    );
+    const currentDbPoints = typeof basePoints === "number" ? basePoints : 0;
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    let totalClientPoints = 0;
+    const validatedCandidates = [];
+    for (const raw of clientMoves.slice(0, 100)) {
+      if (!raw || typeof raw !== "object") continue;
+      let normalized;
+      let baseWordScore;
+      try {
+        normalized = normalizeWord(raw.word);
+        baseWordScore = calculateScrabblePoints(normalized);
+      } catch {
+        continue;
+      }
+      const pts = Math.round(Number(raw.points ?? 0));
+      if (!Number.isFinite(pts) || pts < 1 || pts > baseWordScore * 9 + 50) continue;
+      totalClientPoints += pts;
+
+      const rawId = typeof raw.id === "string" ? raw.id.trim() : "";
+      const isNativeUuid = uuidRegex.test(rawId);
+      const moveUuid = toUuidFormat(rawId || `${normalized}-${raw.created_at || Date.now()}`);
+      if (remoteIds.has(moveUuid) || (rawId && remoteIds.has(rawId))) continue;
+      validatedCandidates.push({
+        id: moveUuid,
+        isNativeUuid,
+        word: normalized,
+        points: pts,
+        language: typeof raw.language === "string" ? raw.language : "id",
+        mode: raw.mode === "multiplayer" ? "multiplayer" : "solo",
+        room_code: typeof raw.room_code === "string" ? raw.room_code : null,
+      });
+    }
+
+    // Prioritize real UUID moves (from fallback/multiplayer) over synthetic submit_word IDs
+    validatedCandidates.sort((a, b) => Number(b.isNativeUuid) - Number(a.isNativeUuid));
+
+    const pointsDeficit = Math.max(0, totalClientPoints - currentDbPoints);
+    let remainingBudget = pointsDeficit;
+    if (validatedCandidates.length > 0 && remainingBudget > 0) {
+      for (const move of validatedCandidates) {
+        if (remainingBudget <= 0) break;
+        if (move.points > remainingBudget) continue;
+        const { data: rpcData, error: rpcErr } = await client.rpc("credit_points", {
+          p_user_id: user.id,
+          p_move_id: move.id,
+          p_word: move.word,
+          p_points: move.points,
+          p_language: move.language,
+          p_mode: move.mode,
+          p_room_code: move.room_code,
+        });
+        if (!rpcErr && rpcData?.[0]?.total_points !== undefined) {
+          basePoints = Number(rpcData[0].total_points);
+          remainingBudget -= move.points;
+          const extras = getOrCreateExtras(user.id);
+          if (extras.hydratedPoints > 0) {
+            extras.hydratedPoints = Math.max(0, extras.hydratedPoints - move.points);
+            extras.hydratedBaseSnapshot = basePoints;
+          }
+        } else {
+          break;
+        }
+      }
+    }
   }
 
   return getPlayerWallet(user, basePoints);

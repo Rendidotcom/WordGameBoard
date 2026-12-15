@@ -7,13 +7,49 @@ create table if not exists public.reward_redemptions (
   created_at timestamptz not null default now()
 );
 
-alter table public.profiles
-  add column if not exists equipped_emblem text;
+do $$
+begin
+  if not exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'profiles'
+      and column_name = 'equipped_emblem'
+  ) then
+    alter table public.profiles add column equipped_emblem text;
+  end if;
 
-alter table public.game_moves
-  add column if not exists language text,
-  add column if not exists mode text,
-  add column if not exists room_code text;
+  if not exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'game_moves'
+      and column_name = 'language'
+  ) then
+    alter table public.game_moves add column language text;
+  end if;
+
+  if not exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'game_moves'
+      and column_name = 'mode'
+  ) then
+    alter table public.game_moves add column mode text;
+  end if;
+
+  if not exists (
+    select 1
+    from information_schema.columns
+    where table_schema = 'public'
+      and table_name = 'game_moves'
+      and column_name = 'room_code'
+  ) then
+    alter table public.game_moves add column room_code text;
+  end if;
+end;
+$$;
 
 create index if not exists reward_redemptions_user_id_created_at_idx
   on public.reward_redemptions (user_id, created_at desc);

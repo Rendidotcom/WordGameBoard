@@ -377,7 +377,13 @@ wss.on("connection", async (ws, req) => {
         }
       } catch (error) {
         console.error("WebSocket message error", error);
-        ws.send(JSON.stringify({ type: "error", error: "Pesan tidak valid" }));
+        const message =
+          error instanceof Error && error.message.includes("SUPABASE_SERVICE_ROLE_KEY")
+            ? error.message
+            : error instanceof Error && error.message.includes("Poin")
+              ? error.message
+              : "Pesan tidak valid";
+        ws.send(JSON.stringify({ type: "error", error: message }));
       }
     });
 

@@ -1,93 +1,86 @@
-import { getRequestUser, getUserClient } from "./_lib/auth.js";
+import { metric } from "@vercel/functions";
+import { getRequestUser } from "./_lib/auth.js";
 import { normalizeLanguage, validateWordInDictionary } from "./_lib/dictionaries.js";
 import { calculateScrabblePoints, normalizeWord } from "./_lib/game.js";
 import { requireMethod, sendJson } from "./_lib/http.js";
-import {
-  annotateSoloMoveMetadata,
-  getPlayerWallet,
-  recordFallbackMove,
-} from "./_lib/supabase.js";
+import { getPointsClient } from "./_lib/supabase.js";
+import { getPersistentWallet } from "./_lib/wallet.js";
 
 export default async function handler(req, res) {
   if (!requireMethod(req, res, "POST")) return res;
   res.setHeader("Cache-Control", "no-store");
-
-  const authenticated = await getRequestUser(req, res);
-  if (!authenticated) {
-    return sendJson(res, 401, { error: "Authentication required" });
-  }
-
-  const { word, language } = req.body ?? {};
-  const normalizedWord = normalizeWord(word);
-  const selectedLanguage = normalizeLanguage(language);
+  const startedAt = performance.now();
+  let outcome = "error";
 
   try {
+    const authenticated = await getRequestUser(req, res);
+    if (!authenticated) {
+      outcome = "unauthorized";
+      return sendJson(res, 401, { error: "Authentication required" });
+    }
+
+    const { word, language } = req.body ?? {};
+    const normalizedWord = normalizeWord(word);
+    const selectedLanguage = normalizeLanguage(language);
+
     try {
       calculateScrabblePoints(normalizedWord);
     } catch (error) {
+      outcome = "rejected";
       return sendJson(res, 400, { error: error.message });
     }
 
     const validation = await validateWordInDictionary(normalizedWord, selectedLanguage);
     if (!validation.valid) {
+      outcome = "rejected";
       return sendJson(res, 400, { error: validation.error });
     }
 
-    const authenticatedClient = getUserClient(authenticated.accessToken);
-    const { data, error } = await authenticatedClient.rpc("submit_word", {
+    const client = getPointsClient(authenticated.accessToken);
+    const { data, error } = await client.rpc("submit_word", {
       p_user_id: authenticated.user.id,
       p_word: normalizedWord,
+      p_language: selectedLanguage,
     });
 
-    if (!error && data?.[0]) {
-      annotateSoloMoveMetadata(authenticated.user, {
-        moveId: data[0].move_id ?? null,
-        word: data[0].word,
-        points: data[0].points,
-        language: selectedLanguage,
-      });
-      const wallet = getPlayerWallet(authenticated.user, data[0].total_points);
-      const move = {
-        id: data[0].move_id ?? `${Date.now()}-${data[0].word}`,
-        user_id: authenticated.user.id,
-        word: data[0].word,
-        points: data[0].points,
-        language: selectedLanguage,
-        mode: "solo",
-        created_at: new Date().toISOString(),
-      };
-      return sendJson(res, 200, {
-        word: data[0].word,
-        points: wallet.totalPoints,
-        availablePoints: wallet.availablePoints,
-        addedPoints: data[0].points,
-        wallet,
-        move,
-        language: selectedLanguage,
+    if (error || !data?.[0]) {
+      console.error("Persistent solo score update failed", error);
+      return sendJson(res, 500, {
+        error: "Poin gagal disimpan. Periksa konfigurasi dan migration Supabase.",
       });
     }
 
-    if (error) {
-      console.warn("Supabase submit_word failed, using fallback:", error.message);
-    }
+    const { wallet } = await getPersistentWallet(client, authenticated.user);
+    const move = {
+      id: data[0].move_id,
+      user_id: authenticated.user.id,
+      word: data[0].word,
+      points: data[0].points,
+      language: selectedLanguage,
+      mode: "solo",
+      created_at: new Date().toISOString(),
+    };
 
-    const fallback = recordFallbackMove(
-      authenticated.user,
-      normalizedWord,
-      selectedLanguage,
-    );
-
+    outcome = "success";
     return sendJson(res, 200, {
-      word: fallback.word,
-      points: fallback.wallet.totalPoints,
-      availablePoints: fallback.wallet.availablePoints,
-      addedPoints: fallback.points,
-      wallet: fallback.wallet,
-      move: fallback.move,
+      word: data[0].word,
+      points: wallet.totalPoints,
+      availablePoints: wallet.availablePoints,
+      addedPoints: data[0].points,
+      wallet,
+      move,
       language: selectedLanguage,
     });
   } catch (error) {
     console.error("Score update failed", error);
-    return sendJson(res, 500, { error: "Unable to update score" });
+    return sendJson(res, 500, {
+      error:
+        error instanceof Error && error.message.includes("SUPABASE_SERVICE_ROLE_KEY")
+          ? error.message
+          : "Unable to update score",
+    });
+  } finally {
+    metric("points.solo_credit", 1, { outcome });
+    metric("points.solo_credit.duration_ms", performance.now() - startedAt);
   }
 }

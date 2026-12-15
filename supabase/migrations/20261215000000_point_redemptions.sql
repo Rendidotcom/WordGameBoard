@@ -78,7 +78,6 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
-#variable_conflict use_column
 declare
   v_reward_id text;
   selected_name text;
@@ -156,6 +155,11 @@ begin
   returning id into new_redemption_id;
 
   new_total := new_total - selected_cost;
+  if v_reward_id like 'emblem-%' then
+    update public.profiles pr
+    set equipped_emblem = coalesce(pr.equipped_emblem, v_reward_id)
+    where pr.id = p_user_id;
+  end if;
 
   return query
     select new_redemption_id, v_reward_id, selected_name, selected_cost, new_total;
@@ -165,6 +169,127 @@ $$;
 revoke all on function public.redeem_points(uuid, text) from public;
 revoke all on function public.redeem_points(uuid, text) from authenticated;
 grant execute on function public.redeem_points(uuid, text) to authenticated;
+
+drop function if exists public.equip_emblem(uuid, text);
+
+create function public.equip_emblem(p_user_id uuid, p_emblem_id text)
+returns table (equipped_emblem text)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  selected_emblem text;
+begin
+  if p_user_id is null or p_user_id <> auth.uid() then
+    raise exception 'Unauthorized';
+  end if;
+
+  selected_emblem := nullif(trim(coalesce(p_emblem_id, '')), '');
+  if selected_emblem is not null and (
+    selected_emblem !~ '^emblem-[a-z0-9-]+$'
+    or not exists (
+      select 1
+      from public.reward_redemptions rr
+      where rr.user_id = p_user_id and rr.reward_id = selected_emblem
+    )
+  ) then
+    raise exception 'Emblem not owned';
+  end if;
+
+  update public.profiles pr
+  set equipped_emblem = selected_emblem, updated_at = now()
+  where pr.id = p_user_id;
+
+  if not found then
+    raise exception 'Profile not found';
+  end if;
+
+  return query select selected_emblem;
+end;
+$$;
+
+revoke all on function public.equip_emblem(uuid, text) from public;
+revoke all on function public.equip_emblem(uuid, text) from authenticated;
+grant execute on function public.equip_emblem(uuid, text) to authenticated;
+
+drop function if exists public.submit_word(uuid, text);
+drop function if exists public.submit_word(uuid, text, text);
+
+create function public.submit_word(
+  p_user_id uuid,
+  p_word text,
+  p_language text default 'en'
+)
+returns table (move_id uuid, word text, points integer, total_points integer)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  normalized_word text;
+  letter text;
+  letter_index integer;
+  added_points integer := 0;
+  new_total integer;
+  new_move_id uuid;
+begin
+  if coalesce(auth.role(), '') <> 'service_role' then
+    raise exception 'Unauthorized';
+  end if;
+  if p_user_id is null then
+    raise exception 'User id is required';
+  end if;
+
+  normalized_word := lower(trim(coalesce(p_word, '')));
+  if normalized_word !~ '^[a-z]{2,15}$' then
+    raise exception 'Word must contain 2-15 letters';
+  end if;
+
+  for letter_index in 1..length(normalized_word) loop
+    letter := substr(normalized_word, letter_index, 1);
+    added_points := added_points + case letter
+      when 'a' then 1 when 'e' then 1 when 'i' then 1
+      when 'l' then 1 when 'n' then 1 when 'o' then 1
+      when 'r' then 1 when 's' then 1 when 't' then 1
+      when 'u' then 1
+      when 'd' then 2 when 'g' then 2
+      when 'b' then 3 when 'c' then 3 when 'm' then 3 when 'p' then 3
+      when 'f' then 4 when 'h' then 4 when 'v' then 4 when 'w' then 4
+      when 'y' then 4
+      when 'k' then 5
+      when 'j' then 8 when 'x' then 8
+      when 'q' then 10 when 'z' then 10
+      else 0
+    end;
+  end loop;
+
+  insert into public.game_moves (user_id, word, points, language, mode)
+  values (
+    p_user_id,
+    normalized_word,
+    added_points,
+    lower(trim(coalesce(p_language, 'en'))),
+    'solo'
+  )
+  returning id into new_move_id;
+
+  update public.profiles pr
+  set points = pr.points + added_points, updated_at = now()
+  where pr.id = p_user_id
+  returning pr.points into new_total;
+
+  if new_total is null then
+    raise exception 'Profile not found';
+  end if;
+
+  return query select new_move_id, normalized_word, added_points, new_total;
+end;
+$$;
+
+revoke all on function public.submit_word(uuid, text, text) from public;
+revoke all on function public.submit_word(uuid, text, text) from authenticated;
+grant execute on function public.submit_word(uuid, text, text) to service_role;
 
 drop function if exists public.credit_points(uuid, uuid, text, integer, text, text, text);
 
@@ -187,14 +312,16 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
-#variable_conflict use_column
 declare
   normalized_word text;
   safe_move_id uuid;
   new_total integer;
 begin
-  if p_user_id is null or p_user_id <> auth.uid() then
+  if coalesce(auth.role(), '') <> 'service_role' then
     raise exception 'Unauthorized';
+  end if;
+  if p_user_id is null then
+    raise exception 'User id is required';
   end if;
   normalized_word := lower(trim(coalesce(p_word, '')));
   if normalized_word !~ '^[a-z]{2,15}$' or p_points is null or p_points <= 0 then
@@ -239,4 +366,4 @@ $$;
 
 revoke all on function public.credit_points(uuid, uuid, text, integer, text, text, text) from public;
 revoke all on function public.credit_points(uuid, uuid, text, integer, text, text, text) from authenticated;
-grant execute on function public.credit_points(uuid, uuid, text, integer, text, text, text) to authenticated;
+grant execute on function public.credit_points(uuid, uuid, text, integer, text, text, text) to service_role;

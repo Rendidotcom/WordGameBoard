@@ -1,14 +1,14 @@
+import { metric } from "@vercel/functions";
 import { getRequestUser, getUserClient } from "./_lib/auth.js";
 import { requireMethod, sendJson } from "./_lib/http.js";
-import {
-  getFallbackMoves,
-  getOrCreateFallbackProfile,
-  getPlayerWallet,
-} from "./_lib/supabase.js";
+import { getFallbackMoves } from "./_lib/supabase.js";
+import { getPersistentWallet } from "./_lib/wallet.js";
 
 export default async function handler(req, res) {
   if (!requireMethod(req, res, "GET")) return res;
   res.setHeader("Cache-Control", "no-store");
+  const startedAt = performance.now();
+  let outcome = "error";
 
   try {
     const authenticated = await getRequestUser(req, res);
@@ -17,57 +17,20 @@ export default async function handler(req, res) {
     }
 
     const client = getUserClient(authenticated.accessToken);
-    const [{ data: profileRow, error: profileError }, { data: moveRows, error: movesError }, { data: redemptionRows, error: redemptionError }] =
+    const [{ profile, wallet }, { data: moveRows, error: movesError }] =
       await Promise.all([
-        client
-          .from("profiles")
-          .select("id, username, points, equipped_emblem")
-          .eq("id", authenticated.user.id)
-          .maybeSingle(),
+        getPersistentWallet(client, authenticated.user),
         client
           .from("game_moves")
-          .select("id, word, points, created_at")
+          .select("id, word, points, language, mode, room_code, created_at")
           .eq("user_id", authenticated.user.id)
           .order("created_at", { ascending: false })
           .limit(100),
-        client
-          .from("reward_redemptions")
-          .select("reward_id, cost_points, created_at")
-          .eq("user_id", authenticated.user.id)
-          .order("created_at", { ascending: false }),
       ]);
 
-    if (profileError) {
-      console.warn("Supabase profile query failed, using fallback:", profileError.message);
-    }
     if (movesError) {
-      console.warn("Supabase moves query failed, using fallback:", movesError.message);
+      throw new Error("Unable to load game history");
     }
-    if (redemptionError) {
-      console.warn("Supabase redemptions query failed, using fallback:", redemptionError.message);
-    }
-
-    const profile = profileRow ?? getOrCreateFallbackProfile(authenticated.user);
-    const basePoints = typeof profileRow?.points === "number" ? profileRow.points : null;
-    const wallet = getPlayerWallet(authenticated.user, basePoints);
-    const remoteSpentPoints = !redemptionError && Array.isArray(redemptionRows)
-      ? redemptionRows.reduce((sum, row) => sum + Number(row.cost_points ?? 0), 0)
-      : 0;
-    const remoteUnlockedRewards = !redemptionError && Array.isArray(redemptionRows)
-      ? redemptionRows.map((row) => ({
-          rewardId: row.reward_id,
-          unlockedAt: row.created_at,
-        }))
-      : wallet.unlockedRewards;
-    const persistentSpentPoints = remoteSpentPoints > 0
-      ? remoteSpentPoints
-      : wallet.spentPoints;
-    const persistentAvailablePoints = Math.max(
-      0,
-      (typeof basePoints === "number" ? basePoints : wallet.totalPoints) - persistentSpentPoints,
-    );
-    const persistentTotalPoints =
-      typeof basePoints === "number" ? basePoints : wallet.totalPoints;
 
     const localMoves = getFallbackMoves(authenticated.user.id, 100);
     const remoteMoves = !movesError && Array.isArray(moveRows) ? moveRows : [];
@@ -81,16 +44,17 @@ export default async function handler(req, res) {
       .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
       .slice(0, 100);
 
+    outcome = "success";
     return sendJson(res, 200, {
       user: {
         id: authenticated.user.id,
         email: authenticated.user.email,
         username: profile.username,
-        points: persistentTotalPoints,
-        availablePoints: persistentAvailablePoints,
-        spentPoints: persistentSpentPoints,
-        equippedEmblem: profileRow?.equipped_emblem ?? wallet.equippedEmblem,
-        unlockedRewards: remoteUnlockedRewards,
+        points: wallet.totalPoints,
+        availablePoints: wallet.availablePoints,
+        spentPoints: wallet.spentPoints,
+        equippedEmblem: wallet.equippedEmblem,
+        unlockedRewards: wallet.unlockedRewards,
         matchesPlayed: wallet.matchesPlayed,
         multiplayerWins: wallet.multiplayerWins,
       },
@@ -99,5 +63,8 @@ export default async function handler(req, res) {
   } catch (error) {
     console.error("Profile lookup failed", error);
     return sendJson(res, 500, { error: "Unable to load profile" });
+  } finally {
+    metric("points.profile_read", 1, { outcome });
+    metric("points.profile_read.duration_ms", performance.now() - startedAt);
   }
 }

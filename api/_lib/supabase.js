@@ -144,6 +144,7 @@ function createMockClient(accessToken = null) {
           id,
           username,
           points: 0,
+          equipped_emblem: null,
         });
 
         const session = createMockSession(userRecord);
@@ -216,7 +217,7 @@ function createMockClient(accessToken = null) {
       }
 
       if (fnName === "submit_word") {
-        const { p_user_id, p_word } = params ?? {};
+        const { p_user_id, p_word, p_language } = params ?? {};
         if (!p_user_id || p_user_id !== session.user.id) {
           return { data: null, error: new Error("Unauthorized") };
         }
@@ -235,6 +236,7 @@ function createMockClient(accessToken = null) {
           user_id: p_user_id,
           word: normalized,
           points: addedPoints,
+          language: p_language ?? "en",
           mode: "solo",
           created_at: new Date().toISOString(),
         });
@@ -324,6 +326,7 @@ function createMockClient(accessToken = null) {
           cost_points: reward.cost,
           created_at: new Date().toISOString(),
         });
+        persistToDisk();
         return {
           data: [{
             redemption_id: crypto.randomUUID(),
@@ -332,6 +335,27 @@ function createMockClient(accessToken = null) {
             cost_points: reward.cost,
             remaining_points: result.wallet.availablePoints,
           }],
+          error: null,
+        };
+      }
+
+      if (fnName === "equip_emblem") {
+        const { p_user_id, p_emblem_id } = params ?? {};
+        if (!p_user_id || p_user_id !== session.user.id) {
+          return { data: null, error: new Error("Unauthorized") };
+        }
+        const result = equipPlayerEmblem(
+          session.user,
+          p_emblem_id === null ? null : String(p_emblem_id ?? ""),
+        );
+        if (!result.ok) {
+          return { data: null, error: new Error("Emblem not owned") };
+        }
+        const profile = mockStore.profiles.get(p_user_id);
+        if (profile) profile.equipped_emblem = result.equippedEmblem;
+        persistToDisk();
+        return {
+          data: [{ equipped_emblem: result.equippedEmblem }],
           error: null,
         };
       }
@@ -506,6 +530,27 @@ export function getAuthenticatedClient(accessToken) {
   });
 }
 
+export function getPointsClient(accessToken) {
+  if (String(accessToken ?? "").startsWith("mock_access_")) {
+    return createMockClient(accessToken);
+  }
+
+  const config = getConfiguration();
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!config || !serviceRoleKey) {
+    throw new Error(
+      "SUPABASE_URL, SUPABASE_ANON_KEY, and SUPABASE_SERVICE_ROLE_KEY must be configured for persistent scoring",
+    );
+  }
+
+  return createClient(config.url, serviceRoleKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
+}
+
 const accountExtras = new Map();
 
 let persistFilePath = null;
@@ -523,6 +568,7 @@ function persistToDisk() {
       sessions: [...mockStore.sessionsByAccessToken.values()],
       profiles: [...mockStore.profiles.values()],
       moves: mockStore.moves.slice(-500),
+      rewardRedemptions: mockStore.rewardRedemptions.slice(-500),
       accountExtras: [...accountExtras.entries()],
     };
     const serialized = JSON.stringify(payload);
@@ -573,6 +619,9 @@ export function enableDiskPersistence(
         if (m?.id && !mockStore.moves.some((x) => x.id === m.id)) {
           mockStore.moves.push(m);
         }
+      }
+      if (Array.isArray(parsed.rewardRedemptions)) {
+        mockStore.rewardRedemptions.push(...parsed.rewardRedemptions);
       }
     }
     for (const [userId, extras] of parsed.accountExtras ?? []) {
@@ -629,6 +678,7 @@ export function getOrCreateFallbackProfile(user) {
       id: user.id,
       username: metaUsername || emailPrefix || "Player",
       points: 0,
+      equipped_emblem: null,
     };
     mockStore.profiles.set(user.id, profile);
     persistToDisk();
@@ -713,6 +763,14 @@ export function getPlayerWallet(user, basePoints = null) {
   };
 }
 
+export function getPlayerStats(userId) {
+  const extras = getOrCreateExtras(userId);
+  return {
+    matchesPlayed: extras.matchesPlayed,
+    multiplayerWins: extras.multiplayerWins,
+  };
+}
+
 export function creditMultiplayerPoints(user, { word, points, language = "id", roomCode = null, moveId = null }) {
   const normalized = normalizeWord(word);
   const addedPoints = Math.max(1, Math.round(points));
@@ -739,35 +797,38 @@ export function creditMultiplayerPoints(user, { word, points, language = "id", r
 }
 
 export async function creditPersistedMove(accessToken, user, args) {
-  if (accessToken) {
-    const client = getAuthenticatedClient(accessToken);
-    const { data, error } = await client.rpc("credit_points", {
-      p_user_id: user.id,
-      p_move_id: args.moveId ?? null,
-      p_word: normalizeWord(args.word),
-      p_points: Math.max(1, Math.round(args.points)),
-      p_language: args.language ?? "id",
-      p_mode: "multiplayer",
-      p_room_code: args.roomCode ?? null,
-    });
-    if (!error && data?.[0]) {
-      const wallet = getPlayerWallet(user, data[0].total_points);
-      return {
-        move: {
-          id: data[0].move_id ?? args.moveId,
-          user_id: user.id,
-          word: data[0].word,
-          points: data[0].points,
-          language: args.language ?? "id",
-          mode: "multiplayer",
-          room_code: args.roomCode ?? null,
-          created_at: new Date().toISOString(),
-        },
-        wallet,
-      };
-    }
+  if (!accessToken) return creditMultiplayerPoints(user, args);
+
+  const client = getPointsClient(accessToken);
+  const { data, error } = await client.rpc("credit_points", {
+    p_user_id: user.id,
+    p_move_id: args.moveId ?? null,
+    p_word: normalizeWord(args.word),
+    p_points: Math.max(1, Math.round(args.points)),
+    p_language: args.language ?? "id",
+    p_mode: "multiplayer",
+    p_room_code: args.roomCode ?? null,
+  });
+  if (error || !data?.[0]) {
+    console.error("Persistent multiplayer score update failed", error);
+    throw new Error("Poin permainan gagal disimpan ke akun");
   }
-  return creditMultiplayerPoints(user, args);
+
+  return {
+    move: {
+      id: data[0].move_id ?? args.moveId,
+      user_id: user.id,
+      word: data[0].word,
+      points: data[0].points,
+      language: args.language ?? "id",
+      mode: "multiplayer",
+      room_code: args.roomCode ?? null,
+      created_at: new Date().toISOString(),
+    },
+    wallet: {
+      totalPoints: data[0].total_points,
+    },
+  };
 }
 
 export function annotateSoloMoveMetadata(user, { moveId = null, word, points, language = "id" }) {

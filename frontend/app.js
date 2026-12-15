@@ -193,39 +193,34 @@ function mergeAccountState(serverUser, serverMoves = []) {
   const curMoves = sameInMemory ? latestMoves : [];
   const snap = loadAccountSnapshot(userId);
 
-  const totalPoints = Math.max(
-    Number(serverUser?.points ?? 0),
-    Number(curProfile?.points ?? 0),
-    Number(snap?.totalPoints ?? 0),
-  );
-  const spentPoints = Math.max(
-    Number(serverUser?.spentPoints ?? 0),
-    Number(curProfile?.spentPoints ?? 0),
-    Number(snap?.spentPoints ?? 0),
-  );
+  const hasServerBalance =
+    serverUser?.points !== null &&
+    serverUser?.points !== undefined &&
+    Number.isFinite(Number(serverUser.points));
+  const totalPoints = hasServerBalance
+    ? Number(serverUser.points)
+    : Math.max(Number(curProfile?.points ?? 0), Number(snap?.totalPoints ?? 0));
+  const spentPoints =
+    serverUser?.spentPoints !== null &&
+    serverUser?.spentPoints !== undefined &&
+    Number.isFinite(Number(serverUser.spentPoints))
+      ? Number(serverUser.spentPoints)
+      : Math.max(Number(curProfile?.spentPoints ?? 0), Number(snap?.spentPoints ?? 0));
   const availablePoints = Math.max(0, totalPoints - spentPoints);
-  const unlockedRewards = mergeUnlockedRewards(
-    serverUser?.unlockedRewards,
-    curProfile?.unlockedRewards,
-    snap?.unlockedRewards,
-  );
+  const unlockedRewards = Array.isArray(serverUser?.unlockedRewards)
+    ? serverUser.unlockedRewards
+    : mergeUnlockedRewards(curProfile?.unlockedRewards, snap?.unlockedRewards);
   const ownedIds = new Set(unlockedRewards.map((r) => r.rewardId));
   let equippedEmblem = null;
-  if (serverUser && "equippedEmblem" in serverUser && serverUser.equippedEmblem && ownedIds.has(serverUser.equippedEmblem)) {
-    equippedEmblem = serverUser.equippedEmblem;
+  if (serverUser && "equippedEmblem" in serverUser) {
+    equippedEmblem =
+      serverUser.equippedEmblem && ownedIds.has(serverUser.equippedEmblem)
+        ? serverUser.equippedEmblem
+        : null;
   } else if (curProfile?.equippedEmblem && ownedIds.has(curProfile.equippedEmblem)) {
     equippedEmblem = curProfile.equippedEmblem;
   } else if (snap?.equippedEmblem && ownedIds.has(snap.equippedEmblem)) {
     equippedEmblem = snap.equippedEmblem;
-  }
-
-  if (
-    curProfile &&
-    curProfile.equippedEmblem === null &&
-    (serverUser?.unlockedRewards?.length ?? 0) >= unlockedRewards.length &&
-    serverUser?.equippedEmblem === null
-  ) {
-    equippedEmblem = null;
   }
 
   profile = {
@@ -270,21 +265,25 @@ function applyWalletToProfile(wallet = {}, options = {}) {
   const snap = loadAccountSnapshot(profile.id);
   const addedMovePoints = Math.max(0, Number(options.addedMovePoints ?? 0));
 
-  const nextTotal = Math.max(
-    Number(wallet?.totalPoints ?? 0),
-    Number(profile.points ?? 0) + addedMovePoints,
-    Number(snap?.totalPoints ?? 0) + addedMovePoints,
-  );
-  const nextSpent = Math.max(
-    Number(wallet?.spentPoints ?? 0),
-    Number(profile.spentPoints ?? 0),
-    Number(snap?.spentPoints ?? 0),
-  );
-  const nextUnlocked = mergeUnlockedRewards(
-    wallet?.unlockedRewards,
-    profile.unlockedRewards,
-    snap?.unlockedRewards,
-  );
+  const hasWalletBalance =
+    wallet?.totalPoints !== null &&
+    wallet?.totalPoints !== undefined &&
+    Number.isFinite(Number(wallet.totalPoints));
+  const nextTotal = hasWalletBalance
+    ? Number(wallet.totalPoints)
+    : Math.max(
+        Number(profile.points ?? 0) + addedMovePoints,
+        Number(snap?.totalPoints ?? 0) + addedMovePoints,
+      );
+  const nextSpent =
+    wallet?.spentPoints !== null &&
+    wallet?.spentPoints !== undefined &&
+    Number.isFinite(Number(wallet.spentPoints))
+      ? Number(wallet.spentPoints)
+      : Math.max(Number(profile.spentPoints ?? 0), Number(snap?.spentPoints ?? 0));
+  const nextUnlocked = Array.isArray(wallet?.unlockedRewards)
+    ? wallet.unlockedRewards
+    : mergeUnlockedRewards(profile.unlockedRewards, snap?.unlockedRewards);
 
   profile.points = nextTotal;
   profile.spentPoints = nextSpent;
@@ -904,5 +903,15 @@ elements.logout.addEventListener("click", async () => {
     window.location.replace("login.html");
   }
 });
+
+window.addEventListener("focus", () => {
+  void refreshAccountAndViews();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) void refreshAccountAndViews();
+});
+setInterval(() => {
+  if (!document.hidden) void refreshAccountAndViews();
+}, 30_000);
 
 initialize();

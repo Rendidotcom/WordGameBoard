@@ -118,6 +118,69 @@ test("multiplayer room supports 3 players, turn order, and personal point accumu
   assert.equal(serializeRoomForUser(room, p3.id).currentTurnUserId, p3.id);
 });
 
+test("multiplayer move is not committed when persistent point storage is unavailable", async () => {
+  const previous = {
+    url: process.env.SUPABASE_URL,
+    anon: process.env.SUPABASE_ANON_KEY,
+    serviceRole: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  };
+  process.env.SUPABASE_URL = "https://example.supabase.co";
+  process.env.SUPABASE_ANON_KEY = "test-anon-key";
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  try {
+    const player = {
+      id: "u-mp-storage",
+      email: "storage@example.com",
+      user_metadata: { username: "Storage" },
+    };
+    const opponent = {
+      id: "u-mp-storage-2",
+      email: "storage-2@example.com",
+      user_metadata: { username: "Opponent" },
+    };
+    const room = createRoom(player, { maxPlayers: 2, language: "id" });
+    joinRoom(room.code, opponent);
+    startRoom(room.code, player.id);
+    room.players[0].rack = [
+      { letter: "A", value: 1 },
+      { letter: "D", value: 2 },
+      { letter: "A", value: 1 },
+      { letter: "K", value: 5 },
+      { letter: "U", value: 1 },
+      { letter: "N", value: 1 },
+      { letter: "I", value: 1 },
+    ];
+
+    await assert.rejects(
+      submitRoomMove(
+        room.code,
+        player,
+        [
+          { index: CENTER_INDEX, letter: "A" },
+          { index: CENTER_INDEX + 1, letter: "D" },
+          { index: CENTER_INDEX + 2, letter: "A" },
+        ],
+        "user-access-token",
+      ),
+      /SUPABASE_SERVICE_ROLE_KEY/,
+    );
+    assert.equal(room.board.size, 0);
+    assert.equal(room.players[0].score, 0);
+    assert.equal(room.turnNumber, 1);
+  } finally {
+    if (previous.url === undefined) delete process.env.SUPABASE_URL;
+    else process.env.SUPABASE_URL = previous.url;
+    if (previous.anon === undefined) delete process.env.SUPABASE_ANON_KEY;
+    else process.env.SUPABASE_ANON_KEY = previous.anon;
+    if (previous.serviceRole === undefined) {
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    } else {
+      process.env.SUPABASE_SERVICE_ROLE_KEY = previous.serviceRole;
+    }
+  }
+});
+
 test("rewards redemption deducts available points and keeps total lifetime points", () => {
   const user = { id: "u-rew-1", email: "rew@example.com", user_metadata: { username: "Sari" } };
   creditMultiplayerPoints(user, { word: "rumah", points: 20, language: "id" });

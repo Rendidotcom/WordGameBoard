@@ -1,3 +1,4 @@
+import { metric } from "@vercel/functions";
 import { getRequestUser } from "./_lib/auth.js";
 import { requireMethod, sendJson } from "./_lib/http.js";
 import {
@@ -77,22 +78,39 @@ export default async function handler(req, res) {
   }
 
   if (action === "move") {
-    const result = await submitRoomMove(
-      code,
-      authenticated.user,
-      placements,
-      authenticated.accessToken,
-    );
-    if (!result.ok) {
-      return sendJson(res, 400, { error: result.error });
+    const startedAt = performance.now();
+    let outcome = "error";
+    try {
+      const result = await submitRoomMove(
+        code,
+        authenticated.user,
+        placements,
+        authenticated.accessToken,
+      );
+      if (!result.ok) {
+        outcome = "rejected";
+        return sendJson(res, 400, { error: result.error });
+      }
+      req.app?.locals?.broadcastRoom?.(result.room.code, result.move);
+      outcome = "success";
+      return sendJson(res, 200, {
+        room: serializeRoomForUser(result.room, authenticated.user.id),
+        move: result.move,
+        personalMove: result.personalMove ?? result.move,
+        personalWallet: result.personalWallet,
+      });
+    } catch (error) {
+      console.error("Persistent multiplayer score update failed", error);
+      return sendJson(res, 500, {
+        error:
+          error instanceof Error && error.message.includes("SUPABASE_SERVICE_ROLE_KEY")
+            ? error.message
+            : "Poin gagal disimpan. Periksa migration Supabase.",
+      });
+    } finally {
+      metric("points.multiplayer_credit", 1, { outcome });
+      metric("points.multiplayer_credit.duration_ms", performance.now() - startedAt);
     }
-    req.app?.locals?.broadcastRoom?.(result.room.code, result.move);
-    return sendJson(res, 200, {
-      room: serializeRoomForUser(result.room, authenticated.user.id),
-      move: result.move,
-      personalMove: result.personalMove ?? result.move,
-      personalWallet: result.personalWallet,
-    });
   }
 
   if (action === "pass") {

@@ -554,17 +554,6 @@ export async function submitRoomMove(code, user, placements, accessToken = null)
   }
   const earnedPoints = baseSum * wordMultiplier;
 
-  // Commit board & rack updates
-  room.board = tempBoard;
-  const remainingRack = currentPlayer.rack.filter(
-    (_, idx) => !consumedRackIndexes.includes(idx),
-  );
-  remainingRack.push(...drawTiles(room.tileBag, RACK_SIZE - remainingRack.length));
-  currentPlayer.rack = remainingRack;
-  currentPlayer.score += earnedPoints;
-  currentPlayer.wordsCount += 1;
-  room.consecutivePasses = 0;
-
   const createdAt = new Date().toISOString();
   const moveId = crypto.randomUUID();
   const moveRecord = {
@@ -579,9 +568,6 @@ export async function submitRoomMove(code, user, placements, accessToken = null)
     createdAt,
     created_at: createdAt,
   };
-  room.moves.unshift(moveRecord);
-
-  // Accumulate points into the player's personal account wallet
   const creditResult = await creditPersistedMove(accessToken, user, {
     word,
     points: earnedPoints,
@@ -589,6 +575,17 @@ export async function submitRoomMove(code, user, placements, accessToken = null)
     roomCode: room.code,
     moveId,
   });
+
+  room.board = tempBoard;
+  const remainingRack = currentPlayer.rack.filter(
+    (_, idx) => !consumedRackIndexes.includes(idx),
+  );
+  remainingRack.push(...drawTiles(room.tileBag, RACK_SIZE - remainingRack.length));
+  currentPlayer.rack = remainingRack;
+  currentPlayer.score += earnedPoints;
+  currentPlayer.wordsCount += 1;
+  room.consecutivePasses = 0;
+  room.moves.unshift(moveRecord);
 
   if (room.tileBag.length === 0 && currentPlayer.rack.length === 0) {
     finalizeRoom(room);

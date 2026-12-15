@@ -17,11 +17,11 @@ export default async function handler(req, res) {
     }
 
     const client = getUserClient(authenticated.accessToken);
-    const [{ data: profileRow, error: profileError }, { data: moveRows, error: movesError }] =
+    const [{ data: profileRow, error: profileError }, { data: moveRows, error: movesError }, { data: redemptionRows, error: redemptionError }] =
       await Promise.all([
         client
           .from("profiles")
-          .select("id, username, points")
+          .select("id, username, points, equipped_emblem")
           .eq("id", authenticated.user.id)
           .maybeSingle(),
         client
@@ -30,6 +30,11 @@ export default async function handler(req, res) {
           .eq("user_id", authenticated.user.id)
           .order("created_at", { ascending: false })
           .limit(100),
+        client
+          .from("reward_redemptions")
+          .select("reward_id, cost_points, created_at")
+          .eq("user_id", authenticated.user.id)
+          .order("created_at", { ascending: false }),
       ]);
 
     if (profileError) {
@@ -38,10 +43,31 @@ export default async function handler(req, res) {
     if (movesError) {
       console.warn("Supabase moves query failed, using fallback:", movesError.message);
     }
+    if (redemptionError) {
+      console.warn("Supabase redemptions query failed, using fallback:", redemptionError.message);
+    }
 
     const profile = profileRow ?? getOrCreateFallbackProfile(authenticated.user);
     const basePoints = typeof profileRow?.points === "number" ? profileRow.points : null;
     const wallet = getPlayerWallet(authenticated.user, basePoints);
+    const remoteSpentPoints = !redemptionError && Array.isArray(redemptionRows)
+      ? redemptionRows.reduce((sum, row) => sum + Number(row.cost_points ?? 0), 0)
+      : 0;
+    const remoteUnlockedRewards = !redemptionError && Array.isArray(redemptionRows)
+      ? redemptionRows.map((row) => ({
+          rewardId: row.reward_id,
+          unlockedAt: row.created_at,
+        }))
+      : wallet.unlockedRewards;
+    const persistentSpentPoints = remoteSpentPoints > 0
+      ? remoteSpentPoints
+      : wallet.spentPoints;
+    const persistentAvailablePoints = Math.max(
+      0,
+      (typeof basePoints === "number" ? basePoints : wallet.totalPoints) - persistentSpentPoints,
+    );
+    const persistentTotalPoints =
+      typeof basePoints === "number" ? basePoints : wallet.totalPoints;
 
     const localMoves = getFallbackMoves(authenticated.user.id, 100);
     const remoteMoves = !movesError && Array.isArray(moveRows) ? moveRows : [];
@@ -60,11 +86,11 @@ export default async function handler(req, res) {
         id: authenticated.user.id,
         email: authenticated.user.email,
         username: profile.username,
-        points: wallet.totalPoints,
-        availablePoints: wallet.availablePoints,
-        spentPoints: wallet.spentPoints,
-        equippedEmblem: wallet.equippedEmblem,
-        unlockedRewards: wallet.unlockedRewards,
+        points: persistentTotalPoints,
+        availablePoints: persistentAvailablePoints,
+        spentPoints: persistentSpentPoints,
+        equippedEmblem: profileRow?.equipped_emblem ?? wallet.equippedEmblem,
+        unlockedRewards: remoteUnlockedRewards,
         matchesPlayed: wallet.matchesPlayed,
         multiplayerWins: wallet.multiplayerWins,
       },

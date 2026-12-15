@@ -7,10 +7,21 @@ create table if not exists public.reward_redemptions (
   created_at timestamptz not null default now()
 );
 
+alter table public.profiles
+  add column if not exists equipped_emblem text;
+
+alter table public.game_moves
+  add column if not exists language text,
+  add column if not exists mode text,
+  add column if not exists room_code text;
+
 create index if not exists reward_redemptions_user_id_created_at_idx
   on public.reward_redemptions (user_id, created_at desc);
 
 alter table public.reward_redemptions enable row level security;
+
+create unique index if not exists reward_redemptions_user_reward_unique_idx
+  on public.reward_redemptions (user_id, reward_id);
 
 drop policy if exists "Users can read their redemptions" on public.reward_redemptions;
 create policy "Users can read their redemptions"
@@ -34,21 +45,46 @@ declare
   selected_cost integer;
   new_redemption_id uuid;
   new_total integer;
+  already_owned integer;
 begin
   if p_user_id is null or p_user_id <> auth.uid() then
     raise exception 'Unauthorized';
   end if;
 
   selected_name := case lower(trim(coalesce(p_reward_id, '')))
-    when 'badge' then 'Badge Pemula'
-    when 'theme' then 'Tema Eksklusif'
-    when 'voucher' then 'Voucher Hadiah'
+    when 'emblem-id-sastrawan' then 'Emblem Sastrawan Nusantara'
+    when 'emblem-en-explorer' then 'Emblem English Explorer'
+    when 'emblem-su-pangreka' then 'Emblem Pangreka Basa Sunda'
+    when 'emblem-trilingual-maestro' then 'Emblem Juara Tiga Bahasa'
+    when 'poster-id-majas' then 'Poster Ejaan & Majas Indonesia'
+    when 'poster-en-idioms' then 'Poster English Idioms & Roots'
+    when 'poster-su-paribasa' then 'Poster Paribasa & Undak-Usuk Sunda'
+    when 'poster-peta-kata' then 'Poster Peta Kata Tiga Bahasa'
+    when 'star-id' then 'Bintang Kosa Kata Indonesia'
+    when 'star-en' then 'Bintang English Vocabulary'
+    when 'star-su' then 'Bintang Basa Sunda'
+    when 'star-maestro' then 'Bintang Gemilang Belajar'
+    when 'fun-quiz-3b' then 'Kuis Tebak Arti 3 Bahasa'
+    when 'fun-sisindiran' then 'Kartu Pantun & Sisindiran'
+    when 'fun-sound-fanfare' then 'Efek Nada Kemenangan & Klik Papan'
     else null
   end;
   selected_cost := case lower(trim(coalesce(p_reward_id, '')))
-    when 'badge' then 50
-    when 'theme' then 100
-    when 'voucher' then 250
+    when 'emblem-id-sastrawan' then 25
+    when 'emblem-en-explorer' then 25
+    when 'emblem-su-pangreka' then 30
+    when 'emblem-trilingual-maestro' then 75
+    when 'poster-id-majas' then 35
+    when 'poster-en-idioms' then 35
+    when 'poster-su-paribasa' then 40
+    when 'poster-peta-kata' then 60
+    when 'star-id' then 15
+    when 'star-en' then 15
+    when 'star-su' then 15
+    when 'star-maestro' then 50
+    when 'fun-quiz-3b' then 20
+    when 'fun-sisindiran' then 25
+    when 'fun-sound-fanfare' then 30
     else null
   end;
 
@@ -56,13 +92,11 @@ begin
     raise exception 'Reward not found';
   end if;
 
-  update public.profiles
-  set points = points - selected_cost, updated_at = now()
-  where id = p_user_id and points >= selected_cost
-  returning points into new_total;
-
-  if new_total is null then
-    raise exception 'Insufficient points';
+  select count(*) into already_owned
+  from public.reward_redemptions
+  where user_id = p_user_id and reward_id = lower(trim(p_reward_id));
+  if already_owned > 0 then
+    raise exception 'Reward already owned';
   end if;
 
   insert into public.reward_redemptions (
@@ -72,6 +106,15 @@ begin
     p_user_id, lower(trim(p_reward_id)), selected_name, selected_cost
   )
   returning id into new_redemption_id;
+
+  select
+    coalesce((select points from public.profiles where id = p_user_id), 0)
+    - coalesce((select sum(cost_points) from public.reward_redemptions where user_id = p_user_id), 0)
+  into new_total;
+  if new_total < 0 then
+    delete from public.reward_redemptions where id = new_redemption_id;
+    raise exception 'Insufficient points';
+  end if;
 
   return query
     select
@@ -86,3 +129,75 @@ $$;
 revoke all on function public.redeem_points(uuid, text) from public;
 revoke all on function public.redeem_points(uuid, text) from authenticated;
 grant execute on function public.redeem_points(uuid, text) to authenticated;
+
+create or replace function public.credit_points(
+  p_user_id uuid,
+  p_move_id uuid,
+  p_word text,
+  p_points integer,
+  p_language text default 'id',
+  p_mode text default 'multiplayer',
+  p_room_code text default null
+)
+returns table (
+  move_id uuid,
+  word text,
+  points integer,
+  total_points integer
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  normalized_word text;
+  safe_move_id uuid;
+  new_total integer;
+begin
+  if p_user_id is null or p_user_id <> auth.uid() then
+    raise exception 'Unauthorized';
+  end if;
+  normalized_word := lower(trim(coalesce(p_word, '')));
+  if normalized_word !~ '^[a-z]{2,15}$' or p_points is null or p_points <= 0 then
+    raise exception 'Invalid move';
+  end if;
+
+  safe_move_id := coalesce(p_move_id, gen_random_uuid());
+
+  insert into public.game_moves (
+    id, user_id, word, points, language, mode, room_code
+  )
+  values (
+    safe_move_id,
+    p_user_id,
+    normalized_word,
+    p_points,
+    lower(trim(coalesce(p_language, 'id'))),
+    lower(trim(coalesce(p_mode, 'multiplayer'))),
+    nullif(trim(coalesce(p_room_code, '')), '')
+  )
+  on conflict (id) do nothing;
+
+  if found then
+    update public.profiles
+    set points = points + p_points, updated_at = now()
+    where id = p_user_id
+    returning points into new_total;
+  else
+    select points into new_total
+    from public.profiles
+    where id = p_user_id;
+  end if;
+
+  if new_total is null then
+    raise exception 'Profile not found';
+  end if;
+
+  return query
+    select safe_move_id, normalized_word, p_points, new_total;
+end;
+$$;
+
+revoke all on function public.credit_points(uuid, uuid, text, integer, text, text, text) from public;
+revoke all on function public.credit_points(uuid, uuid, text, integer, text, text, text) from authenticated;
+grant execute on function public.credit_points(uuid, uuid, text, integer, text, text, text) to authenticated;

@@ -92,6 +92,7 @@ interface SocketMeta {
   ws: WebSocket;
   userId: string;
   user: { id: string; email?: string; user_metadata?: Record<string, unknown> };
+  accessToken: string;
   roomCode: string | null;
   isAlive: boolean;
   missedPings: number;
@@ -163,6 +164,7 @@ wss.on("connection", async (ws, req) => {
       ws,
       userId: authenticated.user.id,
       user: authenticated.user,
+      accessToken: authenticated.accessToken,
       roomCode: null,
       isAlive: true,
       missedPings: 0,
@@ -280,7 +282,12 @@ wss.on("connection", async (ws, req) => {
         }
 
         if (msg.type === "word:submit") {
-          const result = await submitRoomMove(meta.roomCode, meta.user, msg.placements);
+          const result = await submitRoomMove(
+            meta.roomCode,
+            meta.user,
+            msg.placements,
+            meta.accessToken,
+          );
           if (!result.ok) {
             sendActionError(result.error);
             return;

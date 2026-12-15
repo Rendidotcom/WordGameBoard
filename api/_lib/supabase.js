@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { calculateScrabblePoints, normalizeWord } from "./game.js";
+import { getRewardById } from "./rewards.js";
 
 // In-memory fallback store used when Supabase env vars are not configured
 const mockStore = {
@@ -13,6 +14,7 @@ const mockStore = {
   sessionsByRefreshToken: new Map(),
   profiles: new Map(),
   moves: [],
+  rewardRedemptions: [],
 };
 
 function hashPassword(password) {
@@ -86,6 +88,10 @@ function createMockQuery(tableName, accessToken) {
     } else if (tableName === "game_moves") {
       rows = mockStore.moves.filter(
         (move) => move.user_id === session.user.id,
+      );
+    } else if (tableName === "reward_redemptions") {
+      rows = mockStore.rewardRedemptions.filter(
+        (redemption) => redemption.user_id === session.user.id,
       );
     }
 
@@ -245,6 +251,87 @@ function createMockClient(accessToken = null) {
               total_points: profile.points,
             },
           ],
+          error: null,
+        };
+      }
+
+      if (fnName === "credit_points") {
+        const {
+          p_user_id,
+          p_move_id,
+          p_word,
+          p_points,
+          p_language,
+          p_mode,
+          p_room_code,
+        } = params ?? {};
+        if (!p_user_id || p_user_id !== session.user.id) {
+          return { data: null, error: new Error("Unauthorized") };
+        }
+        getOrCreateFallbackProfile(session.user);
+        const profile = mockStore.profiles.get(p_user_id);
+        const moveId = p_move_id || crypto.randomUUID();
+        const existing = mockStore.moves.find((move) => move.id === moveId);
+        if (!existing) {
+          const points = Math.max(1, Math.round(Number(p_points ?? 0)));
+          profile.points += points;
+          mockStore.moves.push({
+            id: moveId,
+            user_id: p_user_id,
+            word: normalizeWord(p_word),
+            points,
+            language: p_language ?? "id",
+            mode: p_mode ?? "multiplayer",
+            room_code: p_room_code ?? null,
+            created_at: new Date().toISOString(),
+          });
+          persistToDisk();
+        }
+        return {
+          data: [{
+            move_id: moveId,
+            word: normalizeWord(p_word),
+            points: Math.max(1, Math.round(Number(p_points ?? 0))),
+            total_points: profile.points,
+          }],
+          error: null,
+        };
+      }
+
+      if (fnName === "redeem_points") {
+        const { p_user_id, p_reward_id } = params ?? {};
+        if (!p_user_id || p_user_id !== session.user.id) {
+          return { data: null, error: new Error("Unauthorized") };
+        }
+        const reward = getRewardById(p_reward_id);
+        if (!reward) {
+          return { data: null, error: new Error("Reward not found") };
+        }
+        const result = redeemPlayerReward(session.user, reward);
+        if (!result.ok) {
+          return {
+            data: null,
+            error: new Error(
+              result.error.includes("belum cukup") ? "Insufficient points" : result.error,
+            ),
+          };
+        }
+        mockStore.rewardRedemptions.push({
+          id: crypto.randomUUID(),
+          user_id: p_user_id,
+          reward_id: reward.id,
+          reward_name: reward.title,
+          cost_points: reward.cost,
+          created_at: new Date().toISOString(),
+        });
+        return {
+          data: [{
+            redemption_id: crypto.randomUUID(),
+            reward_id: reward.id,
+            reward_name: reward.title,
+            cost_points: reward.cost,
+            remaining_points: result.wallet.availablePoints,
+          }],
           error: null,
         };
       }
@@ -649,6 +736,38 @@ export function creditMultiplayerPoints(user, { word, points, language = "id", r
     move,
     wallet: getPlayerWallet(user),
   };
+}
+
+export async function creditPersistedMove(accessToken, user, args) {
+  if (accessToken) {
+    const client = getAuthenticatedClient(accessToken);
+    const { data, error } = await client.rpc("credit_points", {
+      p_user_id: user.id,
+      p_move_id: args.moveId ?? null,
+      p_word: normalizeWord(args.word),
+      p_points: Math.max(1, Math.round(args.points)),
+      p_language: args.language ?? "id",
+      p_mode: "multiplayer",
+      p_room_code: args.roomCode ?? null,
+    });
+    if (!error && data?.[0]) {
+      const wallet = getPlayerWallet(user, data[0].total_points);
+      return {
+        move: {
+          id: data[0].move_id ?? args.moveId,
+          user_id: user.id,
+          word: data[0].word,
+          points: data[0].points,
+          language: args.language ?? "id",
+          mode: "multiplayer",
+          room_code: args.roomCode ?? null,
+          created_at: new Date().toISOString(),
+        },
+        wallet,
+      };
+    }
+  }
+  return creditMultiplayerPoints(user, args);
 }
 
 export function annotateSoloMoveMetadata(user, { moveId = null, word, points, language = "id" }) {

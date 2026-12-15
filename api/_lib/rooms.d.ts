@@ -27,6 +27,7 @@ export function submitRoomMove(
   code: string,
   user: RoomUser,
   placements: unknown,
+  accessToken?: string | null,
 ): Promise<{
   ok: boolean;
   error?: string;

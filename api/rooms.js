@@ -77,7 +77,12 @@ export default async function handler(req, res) {
   }
 
   if (action === "move") {
-    const result = await submitRoomMove(code, authenticated.user, placements);
+    const result = await submitRoomMove(
+      code,
+      authenticated.user,
+      placements,
+      authenticated.accessToken,
+    );
     if (!result.ok) {
       return sendJson(res, 400, { error: result.error });
     }

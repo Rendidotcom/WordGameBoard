@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { normalizeLanguage, validateWordInDictionary } from "./dictionaries.js";
 import { LETTER_VALUES } from "./game.js";
 import {
-  creditMultiplayerPoints,
+  creditPersistedMove,
   getOrCreateFallbackProfile,
   getPlayerWallet,
   recordMatchCompletion,
@@ -389,7 +389,7 @@ function finalizeRoom(room) {
   }
 }
 
-export async function submitRoomMove(code, user, placements) {
+export async function submitRoomMove(code, user, placements, accessToken = null) {
   const room = getSyncedRoom(code, 1500);
   if (!room) return { ok: false, error: "Ruang permainan tidak ditemukan" };
   if (room.status !== "PLAYING") return { ok: false, error: "Permainan belum berlangsung" };
@@ -582,7 +582,7 @@ export async function submitRoomMove(code, user, placements) {
   room.moves.unshift(moveRecord);
 
   // Accumulate points into the player's personal account wallet
-  const creditResult = creditMultiplayerPoints(user, {
+  const creditResult = await creditPersistedMove(accessToken, user, {
     word,
     points: earnedPoints,
     language: room.language,

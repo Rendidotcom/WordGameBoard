@@ -39,9 +39,14 @@ function createMockQuery(tableName, accessToken) {
   const filters = [];
   let orderConfig = null;
   let limitCount = null;
+  let updatePatch = null;
 
   const builder = {
     select() {
+      return builder;
+    },
+    update(patch) {
+      updatePatch = patch && typeof patch === "object" ? { ...patch } : {};
       return builder;
     },
     eq(column, value) {
@@ -97,6 +102,13 @@ function createMockQuery(tableName, accessToken) {
 
     for (const predicate of filters) {
       rows = rows.filter(predicate);
+    }
+
+    if (updatePatch && tableName === "profiles") {
+      for (const row of rows) {
+        Object.assign(row, updatePatch);
+      }
+      persistToDisk();
     }
 
     if (orderConfig) {
@@ -523,6 +535,7 @@ function persistToDisk() {
       sessions: [...mockStore.sessionsByAccessToken.values()],
       profiles: [...mockStore.profiles.values()],
       moves: mockStore.moves.slice(-500),
+      rewardRedemptions: mockStore.rewardRedemptions.slice(-500),
       accountExtras: [...accountExtras.entries()],
     };
     const serialized = JSON.stringify(payload);
@@ -572,6 +585,13 @@ export function enableDiskPersistence(
       for (const m of parsed.moves) {
         if (m?.id && !mockStore.moves.some((x) => x.id === m.id)) {
           mockStore.moves.push(m);
+        }
+      }
+    }
+    if (Array.isArray(parsed.rewardRedemptions)) {
+      for (const r of parsed.rewardRedemptions) {
+        if (r?.id && !mockStore.rewardRedemptions.some((x) => x.id === r.id)) {
+          mockStore.rewardRedemptions.push(r);
         }
       }
     }

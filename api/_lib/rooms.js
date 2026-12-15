@@ -229,7 +229,7 @@ function clearTurnTimer(room) {
   }
 }
 
-function handleTurnTimeout(code, expectedTurnNumber) {
+function handleTurnTimeout(code, expectedTurnNumber, triggerBroadcast = true) {
   const room = getRoom(code);
   if (!room || room.status !== "PLAYING" || room.turnNumber !== expectedTurnNumber) {
     return;
@@ -266,7 +266,37 @@ function handleTurnTimeout(code, expectedTurnNumber) {
     scheduleTurnTimer(room);
   }
 
-  onRoomTimeoutBroadcast?.(room.code, room.lastNotice);
+  if (triggerBroadcast) {
+    onRoomTimeoutBroadcast?.(room.code, room.lastNotice);
+  }
+}
+
+export function syncExpiredRoomTurn(room, graceMs = 0) {
+  if (!room || room.status !== "PLAYING" || !room.turnExpiresAt) return false;
+  let advanced = false;
+  let guard = 0;
+  while (
+    room.status === "PLAYING" &&
+    room.turnExpiresAt &&
+    Date.now() >= room.turnExpiresAt + graceMs &&
+    guard < room.players.length + 2
+  ) {
+    guard += 1;
+    advanced = true;
+    handleTurnTimeout(room.code, room.turnNumber, false);
+  }
+  if (advanced) {
+    onRoomTimeoutBroadcast?.(room.code, room.lastNotice);
+  }
+  return advanced;
+}
+
+export function getSyncedRoom(code, graceMs = 0) {
+  const room = getRoom(code);
+  if (room) {
+    syncExpiredRoomTurn(room, graceMs);
+  }
+  return room;
 }
 
 function scheduleTurnTimer(room) {
@@ -283,7 +313,7 @@ function scheduleTurnTimer(room) {
   room.turnExpiresAt = now + room.turnDurationMs;
   const expectedTurnNumber = room.turnNumber;
   room.turnTimeoutHandle = setTimeout(() => {
-    handleTurnTimeout(room.code, expectedTurnNumber);
+    handleTurnTimeout(room.code, expectedTurnNumber, true);
   }, room.turnDurationMs);
   if (typeof room.turnTimeoutHandle.unref === "function") {
     room.turnTimeoutHandle.unref();
@@ -360,7 +390,7 @@ function finalizeRoom(room) {
 }
 
 export async function submitRoomMove(code, user, placements) {
-  const room = getRoom(code);
+  const room = getSyncedRoom(code, 1500);
   if (!room) return { ok: false, error: "Ruang permainan tidak ditemukan" };
   if (room.status !== "PLAYING") return { ok: false, error: "Permainan belum berlangsung" };
 
@@ -587,7 +617,7 @@ export async function submitRoomMove(code, user, placements) {
 }
 
 export function passRoomTurn(code, userId) {
-  const room = getRoom(code);
+  const room = getSyncedRoom(code, 1500);
   if (!room) return { ok: false, error: "Ruang permainan tidak ditemukan" };
   if (room.status !== "PLAYING") return { ok: false, error: "Permainan belum berlangsung" };
 
@@ -626,7 +656,7 @@ export function passRoomTurn(code, userId) {
 }
 
 export function swapRoomTiles(code, userId) {
-  const room = getRoom(code);
+  const room = getSyncedRoom(code, 1500);
   if (!room) return { ok: false, error: "Ruang permainan tidak ditemukan" };
   if (room.status !== "PLAYING") return { ok: false, error: "Permainan belum berlangsung" };
 
@@ -688,6 +718,11 @@ export function serializeRoomForUser(room, userId) {
   }
 
   const me = room.players.find((p) => p.id === userId);
+  const now = Date.now();
+  const remainingMs =
+    room.status === "PLAYING" && room.turnExpiresAt
+      ? Math.max(0, room.turnExpiresAt - now)
+      : 0;
   return {
     code: room.code,
     hostId: room.hostId,
@@ -701,7 +736,8 @@ export function serializeRoomForUser(room, userId) {
     turnDurationMs: room.turnDurationMs,
     turnStartedAt: room.turnStartedAt,
     turnExpiresAt: room.turnExpiresAt,
-    serverNow: Date.now(),
+    remainingMs,
+    serverNow: now,
     lastNotice: room.lastNotice,
     currentTurnUserId: room.players[room.turnIndex]?.id ?? null,
     players: room.players.map((p) => ({

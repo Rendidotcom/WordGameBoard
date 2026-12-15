@@ -1,6 +1,6 @@
-import { getProfile, logout } from "./auth.js?v=5";
-import { createMultiplayerController } from "./multiplayer-ui.js?v=5";
-import { createRewardsController, playCelebrationChime } from "./rewards-ui.js?v=5";
+import { getProfile, logout } from "./auth.js?v=6";
+import { createMultiplayerController } from "./multiplayer-ui.js?v=6";
+import { createRewardsController, playCelebrationChime } from "./rewards-ui.js?v=6";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -354,6 +354,7 @@ function switchView(viewName) {
   showStatus("");
   if (viewName === "multiplayer") {
     multiplayerController.refreshOpenRooms();
+    multiplayerController.syncCurrentRoom?.();
   } else if (viewName === "dashboard") {
     rewardsController.renderDashboard(profile, latestMoves);
     refreshAccountAndViews();

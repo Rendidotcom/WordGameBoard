@@ -13,12 +13,14 @@ import { getRewardById } from "../api/_lib/rewards.js";
 import {
   CENTER_INDEX,
   createRoom,
+  getSyncedRoom,
   joinRoom,
   passRoomTurn,
   serializeRoomForUser,
   setRoomTimeoutBroadcast,
   startRoom,
   submitRoomMove,
+  swapRoomTiles,
 } from "../api/_lib/rooms.js";
 import {
   creditMultiplayerPoints,
@@ -333,6 +335,55 @@ test("fallback solo points survive even when external basePoints reads 0", () =>
   assert.equal(walletAfterZeroRead.availablePoints, solo.points);
   assert.equal(getFallbackMoves(user.id, 10).length, 1);
 });
+
+test("supports full 4-player turn rotation and lazy sync when a turn deadline expires", async () => {
+  const players = [1, 2, 3, 4].map((n) => ({
+    id: `u-4p-${n}`,
+    email: `p${n}_4p@example.com`,
+    user_metadata: { username: `Player${n}` },
+  }));
+
+  const room = createRoom(players[0], { maxPlayers: 4, language: "id", turnDurationMs: 60_000 });
+  for (let i = 1; i < 4; i += 1) {
+    assert.equal(joinRoom(room.code, players[i]).ok, true);
+  }
+  assert.equal(startRoom(room.code, players[0].id).ok, true);
+
+  // Give P1 deterministic rack and play "ADA"
+  room.players[0].rack = [
+    { letter: "A", value: 1 },
+    { letter: "D", value: 2 },
+    { letter: "A", value: 1 },
+    { letter: "K", value: 5 },
+    { letter: "U", value: 1 },
+    { letter: "N", value: 1 },
+    { letter: "I", value: 1 },
+  ];
+  const m1 = await submitRoomMove(room.code, players[0], [
+    { index: CENTER_INDEX, letter: "A" },
+    { index: CENTER_INDEX + 1, letter: "D" },
+    { index: CENTER_INDEX + 2, letter: "A" },
+  ]);
+  assert.equal(m1.ok, true);
+  assert.equal(serializeRoomForUser(room, players[1].id).currentTurnUserId, players[1].id);
+
+  // P2 passes -> rotates to P3
+  assert.equal(passRoomTurn(room.code, players[1].id).ok, true);
+  assert.equal(serializeRoomForUser(room, players[2].id).currentTurnUserId, players[2].id);
+
+  // P3 swaps tiles -> rotates to P4
+  assert.equal(swapRoomTiles(room.code, players[2].id).ok, true);
+  assert.equal(serializeRoomForUser(room, players[3].id).currentTurnUserId, players[3].id);
+
+  // Simulate delayed timer / CPU throttle by expiring P4's turnExpiresAt -> getSyncedRoom rotates back to P1
+  room.turnExpiresAt = Date.now() - 50;
+  const synced = getSyncedRoom(room.code);
+  assert.equal(synced.players[synced.turnIndex].id, players[0].id);
+  assert.equal(synced.turnNumber, 5);
+  const view = serializeRoomForUser(synced, players[0].id);
+  assert.ok(view.remainingMs > 50_000 && view.remainingMs <= 60_000);
+});
+
 
 
 

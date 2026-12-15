@@ -3,7 +3,7 @@ import { requireMethod, sendJson } from "./_lib/http.js";
 import {
   createRoom,
   finishRoomEarly,
-  getRoom,
+  getSyncedRoom,
   joinRoom,
   listOpenRooms,
   passRoomTurn,
@@ -24,7 +24,7 @@ export default async function handler(req, res) {
 
     const code = typeof req.query?.code === "string" ? req.query.code.trim() : "";
     if (code) {
-      const room = getRoom(code);
+      const room = getSyncedRoom(code);
       if (!room) {
         return sendJson(res, 404, { error: "Ruang permainan tidak ditemukan" });
       }

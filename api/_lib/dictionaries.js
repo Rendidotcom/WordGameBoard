@@ -69,6 +69,8 @@ const ENGLISH_FALLBACK_WORDS = new Set(
   ).split(/\s+/).filter(Boolean).concat(["ah","aw","ax","eh","ex","ha","hi","ho","ma","oh","ok","ow","ox","pa","uh","um","ya","ye","yo"]),
 );
 
+const ENGLISH_API_CACHE = new Map();
+
 export function normalizeLanguage(language) {
   const code = typeof language === "string" ? language.trim().toLowerCase() : "en";
   return Object.hasOwn(SUPPORTED_LANGUAGES, code) ? code : "en";
@@ -104,16 +106,28 @@ export async function validateWordInDictionary(word, language = "en") {
     if (ENGLISH_FALLBACK_WORDS.has(normalized)) {
       return { valid: true, language: lang };
     }
-    // Check live dictionary API for broader English vocabulary
+    const cached = ENGLISH_API_CACHE.get(normalized);
+    if (cached !== undefined) {
+      return cached
+        ? { valid: true, language: lang }
+        : {
+            valid: false,
+            language: lang,
+            error: "That word is not in the English dictionary",
+          };
+    }
+    // Check live dictionary API for broader English vocabulary with fast timeout
     try {
       const response = await fetch(
         `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(normalized)}`,
-        { signal: AbortSignal.timeout(5000) },
+        { signal: AbortSignal.timeout(2000) },
       );
       if (response.ok) {
+        ENGLISH_API_CACHE.set(normalized, true);
         return { valid: true, language: lang };
       }
       if (response.status === 404) {
+        ENGLISH_API_CACHE.set(normalized, false);
         return {
           valid: false,
           language: lang,

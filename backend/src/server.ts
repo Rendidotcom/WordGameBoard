@@ -98,10 +98,26 @@ interface SocketMeta {
 }
 
 const roomSubscribers = new Map<string, Set<SocketMeta>>();
+let roomsModulePromise: Promise<typeof import("../../api/_lib/rooms.js")> | null = null;
+function loadRoomsModule() {
+  roomsModulePromise ??= import("../../api/_lib/rooms.js");
+  return roomsModulePromise;
+}
+
+function hasOtherOpenSocket(roomCode: string, userId: string, excludeMeta: SocketMeta): boolean {
+  const subs = roomSubscribers.get(roomCode);
+  if (!subs) return false;
+  for (const client of subs) {
+    if (client !== excludeMeta && client.userId === userId && client.ws.readyState === WebSocket.OPEN) {
+      return true;
+    }
+  }
+  return false;
+}
 
 async function broadcastRoom(roomCode: string, lastMove: unknown = null) {
-  const { getRoom, serializeRoomForUser } = await import("../../api/_lib/rooms.js");
-  const room = getRoom(roomCode);
+  const { getSyncedRoom, serializeRoomForUser } = await loadRoomsModule();
+  const room = getSyncedRoom(roomCode);
   if (!room) return;
   const subs = roomSubscribers.get(room.code);
   if (!subs) return;
@@ -123,7 +139,7 @@ app.locals.broadcastRoom = broadcastRoom;
 
 Promise.all([
   import("../../api/_lib/supabase.js"),
-  import("../../api/_lib/rooms.js"),
+  loadRoomsModule(),
 ]).then(([{ enableDiskPersistence }, { setRoomTimeoutBroadcast }]) => {
   enableDiskPersistence();
   setRoomTimeoutBroadcast((code) => {
@@ -162,19 +178,21 @@ wss.on("connection", async (ws, req) => {
 
     const subscribeToRoom = async (code: string) => {
       const {
-        getRoom,
+        getSyncedRoom,
         joinRoom,
         setPlayerConnected,
-      } = await import("../../api/_lib/rooms.js");
+      } = await loadRoomsModule();
 
       if (meta.roomCode && roomSubscribers.has(meta.roomCode)) {
         roomSubscribers.get(meta.roomCode)!.delete(meta);
-        setPlayerConnected(meta.roomCode, meta.userId, false);
+        if (!hasOtherOpenSocket(meta.roomCode, meta.userId, meta)) {
+          setPlayerConnected(meta.roomCode, meta.userId, false);
+        }
         await broadcastRoom(meta.roomCode);
       }
 
       const normalizedCode = code.trim().toUpperCase();
-      const existingRoom = getRoom(normalizedCode);
+      const existingRoom = getSyncedRoom(normalizedCode);
       if (!existingRoom) {
         ws.send(JSON.stringify({ type: "error", error: "Ruang permainan tidak ditemukan" }));
         return;
@@ -204,6 +222,7 @@ wss.on("connection", async (ws, req) => {
       try {
         const msg = JSON.parse(raw.toString());
         if (!msg || typeof msg.type !== "string") return;
+        const reqId = typeof msg.reqId === "string" ? msg.reqId : null;
 
         if (msg.type === "ping") {
           meta.isAlive = true;
@@ -218,23 +237,43 @@ wss.on("connection", async (ws, req) => {
         }
 
         if (!meta.roomCode) {
-          ws.send(JSON.stringify({ type: "error", error: "Belum bergabung ke ruang" }));
+          ws.send(JSON.stringify({ type: "error", reqId, error: "Belum bergabung ke ruang" }));
           return;
         }
 
         const {
           finishRoomEarly,
           passRoomTurn,
+          serializeRoomForUser,
           startRoom,
           submitRoomMove,
           swapRoomTiles,
-        } = await import("../../api/_lib/rooms.js");
+        } = await loadRoomsModule();
+
+        const sendActionError = (error: string | undefined) => {
+          const message = error || "Aksi gagal dijalankan";
+          if (reqId) {
+            ws.send(JSON.stringify({ type: "action:ack", reqId, ok: false, error: message }));
+          } else {
+            ws.send(JSON.stringify({ type: "error", error: message }));
+          }
+        };
 
         if (msg.type === "room:start") {
           const result = startRoom(meta.roomCode, meta.userId);
           if (!result.ok) {
-            ws.send(JSON.stringify({ type: "error", error: result.error }));
+            sendActionError(result.error);
             return;
+          }
+          if (reqId) {
+            ws.send(
+              JSON.stringify({
+                type: "action:ack",
+                reqId,
+                ok: true,
+                room: serializeRoomForUser(result.room, meta.userId),
+              }),
+            );
           }
           await broadcastRoom(meta.roomCode);
           return;
@@ -243,16 +282,30 @@ wss.on("connection", async (ws, req) => {
         if (msg.type === "word:submit") {
           const result = await submitRoomMove(meta.roomCode, meta.user, msg.placements);
           if (!result.ok) {
-            ws.send(JSON.stringify({ type: "error", error: result.error }));
+            sendActionError(result.error);
             return;
           }
-          ws.send(
-            JSON.stringify({
-              type: "wallet:updated",
-              wallet: result.personalWallet,
-              move: result.personalMove ?? result.move,
-            }),
-          );
+          if (reqId) {
+            ws.send(
+              JSON.stringify({
+                type: "action:ack",
+                reqId,
+                ok: true,
+                room: serializeRoomForUser(result.room, meta.userId),
+                move: result.move,
+                personalMove: result.personalMove ?? result.move,
+                personalWallet: result.personalWallet,
+              }),
+            );
+          } else {
+            ws.send(
+              JSON.stringify({
+                type: "wallet:updated",
+                wallet: result.personalWallet,
+                move: result.personalMove ?? result.move,
+              }),
+            );
+          }
           await broadcastRoom(meta.roomCode, result.move);
           return;
         }
@@ -260,8 +313,18 @@ wss.on("connection", async (ws, req) => {
         if (msg.type === "turn:pass") {
           const result = passRoomTurn(meta.roomCode, meta.userId);
           if (!result.ok) {
-            ws.send(JSON.stringify({ type: "error", error: result.error }));
+            sendActionError(result.error);
             return;
+          }
+          if (reqId) {
+            ws.send(
+              JSON.stringify({
+                type: "action:ack",
+                reqId,
+                ok: true,
+                room: serializeRoomForUser(result.room, meta.userId),
+              }),
+            );
           }
           await broadcastRoom(meta.roomCode);
           return;
@@ -270,8 +333,18 @@ wss.on("connection", async (ws, req) => {
         if (msg.type === "tiles:swap") {
           const result = swapRoomTiles(meta.roomCode, meta.userId);
           if (!result.ok) {
-            ws.send(JSON.stringify({ type: "error", error: result.error }));
+            sendActionError(result.error);
             return;
+          }
+          if (reqId) {
+            ws.send(
+              JSON.stringify({
+                type: "action:ack",
+                reqId,
+                ok: true,
+                room: serializeRoomForUser(result.room, meta.userId),
+              }),
+            );
           }
           await broadcastRoom(meta.roomCode);
           return;
@@ -280,8 +353,18 @@ wss.on("connection", async (ws, req) => {
         if (msg.type === "game:finish") {
           const result = finishRoomEarly(meta.roomCode, meta.userId);
           if (!result.ok) {
-            ws.send(JSON.stringify({ type: "error", error: result.error }));
+            sendActionError(result.error);
             return;
+          }
+          if (reqId) {
+            ws.send(
+              JSON.stringify({
+                type: "action:ack",
+                reqId,
+                ok: true,
+                room: serializeRoomForUser(result.room, meta.userId),
+              }),
+            );
           }
           await broadcastRoom(meta.roomCode);
         }
@@ -294,8 +377,10 @@ wss.on("connection", async (ws, req) => {
     ws.on("close", async () => {
       if (meta.roomCode && roomSubscribers.has(meta.roomCode)) {
         roomSubscribers.get(meta.roomCode)!.delete(meta);
-        const { setPlayerConnected } = await import("../../api/_lib/rooms.js");
-        setPlayerConnected(meta.roomCode, meta.userId, false);
+        if (!hasOtherOpenSocket(meta.roomCode, meta.userId, meta)) {
+          const { setPlayerConnected } = await loadRoomsModule();
+          setPlayerConnected(meta.roomCode, meta.userId, false);
+        }
         await broadcastRoom(meta.roomCode);
       }
     });
@@ -310,7 +395,7 @@ const heartbeatInterval = setInterval(() => {
     for (const meta of subs) {
       if (!meta.isAlive) {
         meta.missedPings += 1;
-        if (meta.missedPings >= 3) {
+        if (meta.missedPings >= 2) {
           meta.ws.terminate();
           continue;
         }
@@ -323,7 +408,7 @@ const heartbeatInterval = setInterval(() => {
       }
     }
   }
-}, 25_000);
+}, 15_000);
 heartbeatInterval.unref?.();
 
 server.listen(port, host, () => {

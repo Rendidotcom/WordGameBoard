@@ -1,5 +1,5 @@
-import { apiRequest } from "./auth.js?v=5";
-import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=5";
+import { apiRequest } from "./auth.js?v=6";
+import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=6";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -52,6 +52,15 @@ export function createMultiplayerController({
   let lastNotifiedTurnKey = null;
   let lastNoticeAtSeen = 0;
   let isMutating = false;
+  let lastWsMessageAt = 0;
+  let roomPollSeq = 0;
+  let isPollInFlight = false;
+  let localTurnDeadlineMs = null;
+  let lastExpirySyncAt = 0;
+  let wsReqCounter = 0;
+  const pendingWsRequests = new Map();
+
+  const STATUS_RANK = { LOBBY: 0, PLAYING: 1, FINISHED: 2 };
 
   const els = {
     lobbyView: document.getElementById("mp-lobby-view"),
@@ -178,6 +187,38 @@ export function createMultiplayerController({
     ].join("|");
   }
 
+  function isIncomingRoomNewer(cur, next) {
+    if (!next) return false;
+    if (!cur || cur.code !== next.code) return true;
+    if (cur.status === "FINISHED" && next.status === "PLAYING" && Number(next.turnNumber ?? 1) === 1) {
+      return true;
+    }
+    const curRank = STATUS_RANK[cur.status] ?? 0;
+    const nextRank = STATUS_RANK[next.status] ?? 0;
+    if (nextRank < curRank) return false;
+    if (nextRank > curRank) return true;
+    if (next.status === "PLAYING") {
+      const curTurn = Number(cur.turnNumber ?? 1);
+      const nextTurn = Number(next.turnNumber ?? 1);
+      if (nextTurn < curTurn) return false;
+      if (nextTurn > curTurn) return true;
+    }
+    if ((next.moves?.length ?? 0) < (cur.moves?.length ?? 0)) return false;
+    if ((next.lastNotice?.at ?? 0) < (cur.lastNotice?.at ?? 0)) return false;
+    if (next.status === "LOBBY" && (next.players?.length ?? 0) < (cur.players?.length ?? 0)) {
+      return false;
+    }
+    return true;
+  }
+
+  function rejectPendingWsRequests(reason = "Koneksi terputus") {
+    for (const [reqId, entry] of pendingWsRequests.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+      pendingWsRequests.delete(reqId);
+    }
+  }
+
   function stopSyncAndPingTimers() {
     if (wsPingTimer) {
       clearInterval(wsPingTimer);
@@ -186,6 +227,24 @@ export function createMultiplayerController({
     if (syncPollTimer) {
       clearInterval(syncPollTimer);
       syncPollTimer = null;
+    }
+  }
+
+  async function syncRoomNow() {
+    if (!currentRoom || isPollInFlight) return;
+    const code = currentRoom.code;
+    const reqSeq = ++roomPollSeq;
+    isPollInFlight = true;
+    try {
+      const data = await apiRequest(`/api/rooms?code=${encodeURIComponent(code)}`);
+      if (reqSeq !== roomPollSeq || currentRoom?.code !== code) return;
+      if (data?.room && getRoomSignature(data.room) !== lastSyncedRoomSig) {
+        applyRoomState(data.room, null);
+      }
+    } catch {
+      // Ignore transient poll errors
+    } finally {
+      isPollInFlight = false;
     }
   }
 
@@ -198,18 +257,27 @@ export function createMultiplayerController({
         return;
       }
       ticks += 1;
-      const wsOpen = socket && socket.readyState === WebSocket.OPEN;
-      // Poll every 1s when WS isn't open, or every 2s as a safety sync when WS is open
-      if (wsOpen && ticks % 2 !== 0) return;
-      try {
-        const data = await apiRequest(`/api/rooms?code=${encodeURIComponent(code)}`);
-        if (data?.room && getRoomSignature(data.room) !== lastSyncedRoomSig) {
-          applyRoomState(data.room, null);
-        }
-      } catch {
-        // Ignore transient poll errors
+      const now = Date.now();
+      const wsHealthy =
+        socket &&
+        socket.readyState === WebSocket.OPEN &&
+        lastWsMessageAt > 0 &&
+        now - lastWsMessageAt < 12_000;
+
+      if (
+        socket &&
+        socket.readyState === WebSocket.OPEN &&
+        lastWsMessageAt > 0 &&
+        now - lastWsMessageAt >= 18_000
+      ) {
+        // Silent dead socket behind proxy: force reconnect immediately
+        socket.close();
       }
-    }, 1000);
+
+      // Poll every 800ms when WS is not healthy, or every ~2.4s as a safety check
+      if (wsHealthy && ticks % 3 !== 0) return;
+      await syncRoomNow();
+    }, 800);
   }
 
   function connectSocket(code) {
@@ -226,6 +294,7 @@ export function createMultiplayerController({
       socket.close();
       socket = null;
     }
+    rejectPendingWsRequests("Menyambungkan ulang koneksi...");
 
     startRoomSyncLoop(code);
 
@@ -233,20 +302,36 @@ export function createMultiplayerController({
     const wsUrl = `${protocol}//${window.location.host}/ws?room=${encodeURIComponent(code)}`;
     const ws = new WebSocket(wsUrl);
     socket = ws;
+    lastWsMessageAt = Date.now();
 
     ws.addEventListener("open", () => {
+      lastWsMessageAt = Date.now();
       if (wsPingTimer) clearInterval(wsPingTimer);
       wsPingTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: "ping" }));
         }
-      }, 15_000);
+      }, 8_000);
     });
 
     ws.addEventListener("message", (event) => {
+      lastWsMessageAt = Date.now();
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === "pong") return;
+        if (msg.type === "action:ack" && msg.reqId) {
+          const pending = pendingWsRequests.get(msg.reqId);
+          if (pending) {
+            clearTimeout(pending.timer);
+            pendingWsRequests.delete(msg.reqId);
+            if (msg.ok) {
+              pending.resolve(msg);
+            } else {
+              pending.reject(Object.assign(new Error(msg.error || "Aksi gagal"), { isAppError: true }));
+            }
+          }
+          return;
+        }
         if (msg.type === "error") {
           onStatus(msg.error || "Terjadi kesalahan multiplayer", true);
           return;
@@ -271,6 +356,7 @@ export function createMultiplayerController({
     });
 
     ws.addEventListener("close", () => {
+      rejectPendingWsRequests("Koneksi WebSocket terputus");
       if (wsPingTimer) {
         clearInterval(wsPingTimer);
         wsPingTimer = null;
@@ -280,7 +366,7 @@ export function createMultiplayerController({
           if (currentRoom?.code === code) {
             connectSocket(code);
           }
-        }, 1500);
+        }, 1200);
       }
     });
   }
@@ -311,7 +397,12 @@ export function createMultiplayerController({
     const me = getProfile();
     const myTurn = Boolean(me) && currentRoom.currentTurnUserId === me.id;
     const activePlayer = currentRoom.players[currentRoom.turnIndex];
-    const remainingMs = Math.max(0, currentRoom.turnExpiresAt - (Date.now() + serverClockOffset));
+    const nextPlayer =
+      currentRoom.players.length > 1
+        ? currentRoom.players[(currentRoom.turnIndex + 1) % currentRoom.players.length]
+        : null;
+    const deadlineMs = localTurnDeadlineMs ?? (currentRoom.turnExpiresAt - serverClockOffset);
+    const remainingMs = Math.max(0, deadlineMs - Date.now());
     const remainingSecs = Math.ceil(remainingMs / 1000);
     const isUrgent = remainingSecs <= 15;
 
@@ -335,13 +426,19 @@ export function createMultiplayerController({
       }
     } else {
       els.turnBannerTitle.textContent = `Giliran ${activePlayer?.username ?? "Pemain"} sedang berlangsung`;
-      els.turnBannerSub.textContent =
-        "Jika tidak ada langkah dalam 1 menit, giliran otomatis dilanjutkan ke pemain berikutnya.";
+      els.turnBannerSub.textContent = nextPlayer
+        ? `Berikutnya: ${nextPlayer.id === me?.id ? "Kamu" : nextPlayer.username}. Batas 1 menit per giliran.`
+        : "Jika tidak ada langkah dalam 1 menit, giliran otomatis dilanjutkan ke pemain berikutnya.";
       document.title = "WordGameBoard";
     }
 
     if (els.turnCountdown) {
       els.turnCountdown.textContent = formatCountdown(remainingMs);
+    }
+
+    if (remainingMs <= 0 && Date.now() - lastExpirySyncAt > 800) {
+      lastExpirySyncAt = Date.now();
+      void syncRoomNow();
     }
   }
 
@@ -354,6 +451,10 @@ export function createMultiplayerController({
   }
 
   function applyRoomState(room, lastMove = null) {
+    if (!isIncomingRoomNewer(currentRoom, room)) {
+      return;
+    }
+
     const prevStatus = currentRoom?.status;
     const turnChanged =
       !currentRoom ||
@@ -363,6 +464,20 @@ export function createMultiplayerController({
     if (typeof room.serverNow === "number") {
       serverClockOffset = room.serverNow - Date.now();
     }
+    if (room.status === "PLAYING" && room.turnExpiresAt) {
+      const candidateDeadline =
+        typeof room.remainingMs === "number"
+          ? Date.now() + Math.max(0, room.remainingMs)
+          : room.turnExpiresAt - serverClockOffset;
+      if (turnChanged || !localTurnDeadlineMs) {
+        localTurnDeadlineMs = candidateDeadline;
+      } else {
+        localTurnDeadlineMs = Math.min(localTurnDeadlineMs, candidateDeadline);
+      }
+    } else {
+      localTurnDeadlineMs = null;
+    }
+
     currentRoom = room;
     lastSyncedRoomSig = getRoomSignature(room);
 
@@ -441,11 +556,9 @@ export function createMultiplayerController({
           language: selectedLang,
         }),
       });
-      currentRoom = data.room;
-      localPlacements.clear();
-      localRack = [];
+      currentRoom = null;
+      applyRoomState(data.room);
       connectSocket(data.room.code);
-      renderRoom();
       onStatus(`Ruang ${data.room.code} dibuat! Bagikan kode ke teman.`, false);
     } catch (error) {
       onStatus(error.message, true);
@@ -460,13 +573,10 @@ export function createMultiplayerController({
         method: "POST",
         body: JSON.stringify({ action: "join", code: clean }),
       });
-      currentRoom = data.room;
-      lastSyncedRoomSig = getRoomSignature(data.room);
+      currentRoom = null;
       lastSyncedMoveId = data.room.moves?.[0]?.id ?? null;
-      localPlacements.clear();
-      localRack = (data.room.myRack ?? []).map((t) => ({ ...t }));
+      applyRoomState(data.room);
       connectSocket(data.room.code);
-      renderRoom();
       onStatus(`Bergabung ke ruang ${data.room.code}.`, false);
     } catch (error) {
       onStatus(error.message, true);
@@ -479,6 +589,7 @@ export function createMultiplayerController({
       reconnectTimer = null;
     }
     stopSyncAndPingTimers();
+    rejectPendingWsRequests("Keluar dari ruang");
     if (socket) {
       socket.onclose = null;
       socket.close();
@@ -489,6 +600,8 @@ export function createMultiplayerController({
     currentRoom = null;
     lastSyncedRoomSig = "";
     lastSyncedMoveId = null;
+    localTurnDeadlineMs = null;
+    lastWsMessageAt = 0;
     localPlacements.clear();
     localRack = [];
     selectedRackIdx = null;
@@ -658,6 +771,38 @@ export function createMultiplayerController({
     renderBoardAndRack();
   }
 
+  async function sendRoomCommand(httpBody, wsType, wsPayload = {}, wsTimeoutMs = 1800) {
+    const canUseWs =
+      wsType &&
+      socket &&
+      socket.readyState === WebSocket.OPEN &&
+      lastWsMessageAt > 0 &&
+      Date.now() - lastWsMessageAt < 14_000;
+
+    if (canUseWs) {
+      const reqId = `req_${++wsReqCounter}_${Date.now()}`;
+      try {
+        const ack = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            pendingWsRequests.delete(reqId);
+            reject(new Error("WebSocket timeout"));
+          }, wsTimeoutMs);
+          pendingWsRequests.set(reqId, { resolve, reject, timer });
+          socket.send(JSON.stringify({ type: wsType, reqId, ...wsPayload }));
+        });
+        return ack;
+      } catch (wsErr) {
+        if (wsErr?.isAppError) throw wsErr;
+        // Fall back seamlessly to HTTP POST /api/rooms
+      }
+    }
+
+    return apiRequest("/api/rooms", {
+      method: "POST",
+      body: JSON.stringify(httpBody),
+    });
+  }
+
   async function submitWord() {
     if (isMutating || !currentRoom) return;
     try {
@@ -676,17 +821,19 @@ export function createMultiplayerController({
     }));
 
     isMutating = true;
-    els.submitBtn.disabled = true;
+    renderBoardAndRack();
     els.submitBtn.textContent = "Mengirim...";
     try {
-      const data = await apiRequest("/api/rooms", {
-        method: "POST",
-        body: JSON.stringify({
+      const data = await sendRoomCommand(
+        {
           action: "move",
           code: currentRoom.code,
           placements,
-        }),
-      });
+        },
+        "word:submit",
+        { placements },
+        3500,
+      );
       if (data.move?.id) {
         lastSyncedMoveId = data.move.id;
       }
@@ -708,26 +855,32 @@ export function createMultiplayerController({
         return;
       }
       onStatus(error.message, true);
-      els.submitBtn.disabled = !isMyTurn();
     } finally {
       isMutating = false;
       els.submitBtn.textContent = "Kirim Kata";
+      renderBoardAndRack();
     }
   }
 
-  async function roomAction(action, _wsType) {
+  async function roomAction(action, wsType) {
     if (!currentRoom || isMutating) return;
     isMutating = true;
+    renderRoom();
     try {
-      const data = await apiRequest("/api/rooms", {
-        method: "POST",
-        body: JSON.stringify({ action, code: currentRoom.code }),
-      });
-      applyRoomState(data.room);
+      const data = await sendRoomCommand(
+        { action, code: currentRoom.code },
+        wsType,
+        {},
+        1800,
+      );
+      if (data?.room) {
+        applyRoomState(data.room);
+      }
     } catch (error) {
       onStatus(error.message, true);
     } finally {
       isMutating = false;
+      renderRoom();
     }
   }
 
@@ -814,7 +967,7 @@ export function createMultiplayerController({
       } else {
         els.wordPreview.textContent = candidate.word;
         els.wordPoints.textContent = `${candidate.basePoints} poin dasar`;
-        els.submitBtn.disabled = !myTurn;
+        els.submitBtn.disabled = !myTurn || isMutating;
       }
     } catch (error) {
       els.wordPreview.textContent = "-";
@@ -823,9 +976,9 @@ export function createMultiplayerController({
       onStatus(error.message, true);
     }
 
-    els.passBtn.disabled = !myTurn;
-    els.swapBtn.disabled = !myTurn || currentRoom.bagCount === 0;
-    els.clearBtn.disabled = localPlacements.size === 0;
+    els.passBtn.disabled = !myTurn || isMutating;
+    els.swapBtn.disabled = !myTurn || isMutating || currentRoom.bagCount === 0;
+    els.clearBtn.disabled = isMutating || localPlacements.size === 0;
   }
 
   function renderRoom() {
@@ -857,7 +1010,7 @@ export function createMultiplayerController({
         ? `${currentRoom.players.length}/${currentRoom.maxPlayers} pemain siap. Bagikan kode ${currentRoom.code} atau tekan Mulai Permainan.`
         : `Kamu sudah bergabung (${currentRoom.players.length}/${currentRoom.maxPlayers} pemain). Permainan akan langsung dimulai saat ${hostPlayer?.username ?? "pembuat ruang"} menekan Mulai Permainan.`;
       els.startGameBtn.hidden = !isHost;
-      els.startGameBtn.disabled = currentRoom.players.length < 2;
+      els.startGameBtn.disabled = isMutating || currentRoom.players.length < 2;
     }
 
     els.finishedBanner.hidden = currentRoom.status !== "FINISHED";
@@ -869,6 +1022,7 @@ export function createMultiplayerController({
         ? `Seri! Pemenang: ${winners.join(" & ")}`
         : `Pemenang: ${winners[0] ?? "-"}`;
       els.rematchBtn.hidden = !isHost;
+      els.rematchBtn.disabled = isMutating;
     }
 
     if (currentRoom.status === "PLAYING") {
@@ -995,9 +1149,25 @@ export function createMultiplayerController({
     }
   });
 
+  function handleTabWakeup() {
+    if (!currentRoom) return;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      connectSocket(currentRoom.code);
+    }
+    void syncRoomNow();
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      handleTabWakeup();
+    }
+  });
+  window.addEventListener("focus", handleTabWakeup);
+
   return {
     refreshOpenRooms,
     joinRoomByCode,
     renderRoom,
+    syncCurrentRoom: handleTabWakeup,
   };
 }

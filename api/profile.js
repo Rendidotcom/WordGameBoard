@@ -58,16 +58,23 @@ export default async function handler(req, res) {
           rewardId: row.reward_id,
           unlockedAt: row.created_at,
         }))
-      : wallet.unlockedRewards;
-    const persistentSpentPoints = remoteSpentPoints > 0
-      ? remoteSpentPoints
-      : wallet.spentPoints;
+      : [];
+    const unlockedMap = new Map();
+    for (const item of [...remoteUnlockedRewards, ...wallet.unlockedRewards]) {
+      if (item?.rewardId && !unlockedMap.has(item.rewardId)) {
+        unlockedMap.set(item.rewardId, item);
+      }
+    }
+    const mergedUnlockedRewards = [...unlockedMap.values()];
+    const persistentSpentPoints = Math.max(remoteSpentPoints, wallet.spentPoints);
+    const persistentTotalPoints = Math.max(
+      typeof basePoints === "number" ? basePoints : 0,
+      wallet.totalPoints,
+    );
     const persistentAvailablePoints = Math.max(
       0,
-      (typeof basePoints === "number" ? basePoints : wallet.totalPoints) - persistentSpentPoints,
+      persistentTotalPoints - persistentSpentPoints,
     );
-    const persistentTotalPoints =
-      typeof basePoints === "number" ? basePoints : wallet.totalPoints;
 
     const localMoves = getFallbackMoves(authenticated.user.id, 100);
     const remoteMoves = !movesError && Array.isArray(moveRows) ? moveRows : [];
@@ -90,7 +97,7 @@ export default async function handler(req, res) {
         availablePoints: persistentAvailablePoints,
         spentPoints: persistentSpentPoints,
         equippedEmblem: profileRow?.equipped_emblem ?? wallet.equippedEmblem,
-        unlockedRewards: remoteUnlockedRewards,
+        unlockedRewards: mergedUnlockedRewards,
         matchesPlayed: wallet.matchesPlayed,
         multiplayerWins: wallet.multiplayerWins,
       },

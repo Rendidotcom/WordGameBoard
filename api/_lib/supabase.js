@@ -336,6 +336,7 @@ function createMockClient(accessToken = null) {
           cost_points: reward.cost,
           created_at: new Date().toISOString(),
         });
+        persistToDisk();
         return {
           data: [{
             redemption_id: crypto.randomUUID(),
@@ -618,6 +619,7 @@ function getOrCreateExtras(userId) {
     extras = {
       bonusPoints: 0,
       fallbackSoloPoints: 0,
+      hydratedPoints: 0,
       lastKnownBasePoints: null,
       spentPoints: 0,
       unlockedRewards: [],
@@ -630,6 +632,9 @@ function getOrCreateExtras(userId) {
   }
   if (typeof extras.fallbackSoloPoints !== "number") {
     extras.fallbackSoloPoints = 0;
+  }
+  if (typeof extras.hydratedPoints !== "number") {
+    extras.hydratedPoints = 0;
   }
   return extras;
 }
@@ -720,7 +725,10 @@ export function getPlayerWallet(user, basePoints = null) {
       : typeof extras.lastKnownBasePoints === "number"
         ? extras.lastKnownBasePoints
         : profile.points;
-  const totalPoints = effectiveBase + extras.fallbackSoloPoints + extras.bonusPoints;
+  const totalPoints =
+    Math.max(effectiveBase, extras.hydratedPoints ?? 0) +
+    extras.fallbackSoloPoints +
+    extras.bonusPoints;
   const availablePoints = Math.max(0, totalPoints - extras.spentPoints);
   return {
     totalPoints,
@@ -841,6 +849,85 @@ export function redeemPlayerReward(user, reward, basePoints = null) {
   }
   persistToDisk();
   return { ok: true, wallet: getPlayerWallet(user, basePoints) };
+}
+
+export function syncExtrasRedemption(user, reward) {
+  const extras = getOrCreateExtras(user.id);
+  if (!extras.unlockedRewards.some((entry) => entry.rewardId === reward.id)) {
+    extras.unlockedRewards.push({
+      rewardId: reward.id,
+      unlockedAt: new Date().toISOString(),
+    });
+  }
+  if (reward.category === "emblem" && !extras.equippedEmblem) {
+    extras.equippedEmblem = reward.id;
+  }
+  persistToDisk();
+  return extras;
+}
+
+export function hydrateValidatedMoves(user, clientMoves = [], basePoints = null) {
+  if (!Array.isArray(clientMoves) || !clientMoves.length) {
+    return getPlayerWallet(user, basePoints);
+  }
+  getOrCreateFallbackProfile(user);
+  const extras = getOrCreateExtras(user.id);
+  const currentWallet = getPlayerWallet(user, basePoints);
+  const existingMoves = getFallbackMoves(user.id, 500);
+  const existingIds = new Set(existingMoves.map((m) => m.id));
+  const existingPointsSum = existingMoves.reduce(
+    (sum, m) => sum + Math.max(0, Number(m.points ?? 0)),
+    0,
+  );
+
+  let clientValidPoints = 0;
+  const candidates = [];
+  for (const raw of clientMoves.slice(0, 100)) {
+    if (!raw || typeof raw !== "object") continue;
+    const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : null;
+    if (!id || existingIds.has(id)) continue;
+
+    let normalized;
+    let baseWordScore;
+    try {
+      normalized = normalizeWord(raw.word);
+      baseWordScore = calculateScrabblePoints(normalized);
+    } catch {
+      continue;
+    }
+
+    const pts = Math.round(Number(raw.points ?? 0));
+    if (!Number.isFinite(pts) || pts < 1 || pts > baseWordScore * 9 + 50) {
+      continue;
+    }
+
+    candidates.push({
+      id,
+      user_id: user.id,
+      word: normalized,
+      points: pts,
+      language: typeof raw.language === "string" ? raw.language : "id",
+      mode: raw.mode === "multiplayer" ? "multiplayer" : "solo",
+      room_code: typeof raw.room_code === "string" ? raw.room_code : null,
+      created_at:
+        typeof raw.created_at === "string" ? raw.created_at : new Date().toISOString(),
+    });
+    clientValidPoints += pts;
+  }
+
+  const accountedPoints = Math.max(currentWallet.totalPoints, existingPointsSum);
+  const totalCandidateAndExisting = existingPointsSum + clientValidPoints;
+  if (candidates.length > 0 && totalCandidateAndExisting > accountedPoints) {
+    const delta = totalCandidateAndExisting - accountedPoints;
+    for (const move of candidates) {
+      existingIds.add(move.id);
+      extras.recentMoves.push(move);
+    }
+    extras.hydratedPoints += delta;
+    persistToDisk();
+  }
+
+  return getPlayerWallet(user, basePoints);
 }
 
 export function equipPlayerEmblem(user, rewardId) {

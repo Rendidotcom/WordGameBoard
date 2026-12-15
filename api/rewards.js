@@ -4,17 +4,72 @@ import { getRewardById, REWARDS_CATALOG } from "./_lib/rewards.js";
 import {
   equipPlayerEmblem,
   getPlayerWallet,
+  hydrateValidatedMoves,
   redeemPlayerReward,
+  syncExtrasRedemption,
 } from "./_lib/supabase.js";
 
-async function getBasePoints(authenticated) {
+async function getProfileSnapshot(authenticated) {
   const client = getUserClient(authenticated.accessToken);
-  const { data: profileRow } = await client
+  const { data: profileRow, error } = await client
     .from("profiles")
-    .select("points")
+    .select("points, equipped_emblem")
     .eq("id", authenticated.user.id)
     .maybeSingle();
-  return typeof profileRow?.points === "number" ? profileRow.points : null;
+  return {
+    basePoints: !error && typeof profileRow?.points === "number" ? profileRow.points : null,
+    equippedEmblem: !error ? (profileRow?.equipped_emblem ?? null) : null,
+  };
+}
+
+function mergeUnlockedLists(...lists) {
+  const byId = new Map();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item?.rewardId && !byId.has(item.rewardId)) {
+        byId.set(item.rewardId, item);
+      }
+    }
+  }
+  return [...byId.values()];
+}
+
+async function buildPersistentWallet(authenticated, client) {
+  const [{ basePoints, equippedEmblem: remoteEmblem }, redemptionsRes] = await Promise.all([
+    getProfileSnapshot(authenticated),
+    client
+      .from("reward_redemptions")
+      .select("reward_id, cost_points, created_at")
+      .eq("user_id", authenticated.user.id),
+  ]);
+
+  const wallet = getPlayerWallet(authenticated.user, basePoints);
+  const remoteRows = !redemptionsRes.error && Array.isArray(redemptionsRes.data)
+    ? redemptionsRes.data
+    : [];
+  const remoteSpent = remoteRows.reduce(
+    (sum, row) => sum + Number(row.cost_points ?? 0),
+    0,
+  );
+  const remoteUnlocked = remoteRows.map((row) => ({
+    rewardId: row.reward_id,
+    unlockedAt: row.created_at,
+  }));
+
+  const totalPoints = Math.max(basePoints ?? 0, wallet.totalPoints);
+  const spentPoints = Math.max(remoteSpent, wallet.spentPoints);
+  const availablePoints = Math.max(0, totalPoints - spentPoints);
+
+  return {
+    totalPoints,
+    spentPoints,
+    availablePoints,
+    unlockedRewards: mergeUnlockedLists(remoteUnlocked, wallet.unlockedRewards),
+    equippedEmblem: remoteEmblem ?? wallet.equippedEmblem ?? null,
+    matchesPlayed: wallet.matchesPlayed,
+    multiplayerWins: wallet.multiplayerWins,
+  };
 }
 
 export default async function handler(req, res) {
@@ -25,8 +80,8 @@ export default async function handler(req, res) {
     if (!authenticated) {
       return sendJson(res, 401, { error: "Authentication required" });
     }
-    const basePoints = await getBasePoints(authenticated);
-    const wallet = getPlayerWallet(authenticated.user, basePoints);
+    const client = getUserClient(authenticated.accessToken);
+    const wallet = await buildPersistentWallet(authenticated, client);
     return sendJson(res, 200, {
       catalog: REWARDS_CATALOG,
       wallet,
@@ -40,9 +95,10 @@ export default async function handler(req, res) {
     return sendJson(res, 401, { error: "Authentication required" });
   }
 
-  const { action, rewardId } = req.body ?? {};
+  const { action, rewardId, clientMoves } = req.body ?? {};
+  const client = getUserClient(authenticated.accessToken);
+
   if (action === "equip") {
-    const client = getUserClient(authenticated.accessToken);
     const { data: ownedRows, error: ownedError } = await client
       .from("reward_redemptions")
       .select("reward_id")
@@ -51,10 +107,10 @@ export default async function handler(req, res) {
     if (rewardId !== null && (ownedError || !ownedRows?.length)) {
       const result = equipPlayerEmblem(authenticated.user, String(rewardId ?? ""));
       if (!result.ok) return sendJson(res, 400, { error: result.error });
-      const basePoints = await getBasePoints(authenticated);
+      const wallet = await buildPersistentWallet(authenticated, client);
       return sendJson(res, 200, {
         equippedEmblem: result.equippedEmblem,
-        wallet: getPlayerWallet(authenticated.user, basePoints),
+        wallet: { ...wallet, equippedEmblem: result.equippedEmblem },
       });
     }
     if (rewardId === null) {
@@ -75,10 +131,10 @@ export default async function handler(req, res) {
     if (!result.ok) {
       return sendJson(res, 400, { error: result.error });
     }
-    const basePoints = await getBasePoints(authenticated);
+    const wallet = await buildPersistentWallet(authenticated, client);
     return sendJson(res, 200, {
       equippedEmblem: result.equippedEmblem,
-      wallet: getPlayerWallet(authenticated.user, basePoints),
+      wallet: { ...wallet, equippedEmblem: result.equippedEmblem },
     });
   }
 
@@ -87,13 +143,16 @@ export default async function handler(req, res) {
     return sendJson(res, 404, { error: "Hadiah tidak ditemukan" });
   }
 
-  const client = getUserClient(authenticated.accessToken);
   const { data: redemptionRows, error: redemptionLookupError } = await client
     .from("reward_redemptions")
     .select("reward_id")
     .eq("user_id", authenticated.user.id)
     .eq("reward_id", reward.id);
-  if (!redemptionLookupError && redemptionRows?.length) {
+  const currentWallet = getPlayerWallet(authenticated.user);
+  const alreadyOwnedInExtras = currentWallet.unlockedRewards.some(
+    (entry) => entry.rewardId === reward.id,
+  );
+  if ((!redemptionLookupError && redemptionRows?.length) || alreadyOwnedInExtras) {
     return sendJson(res, 400, { error: "Hadiah ini sudah dimiliki" });
   }
 
@@ -101,57 +160,33 @@ export default async function handler(req, res) {
     p_user_id: authenticated.user.id,
     p_reward_id: reward.id,
   });
+
   if (!error && data?.[0]) {
-    const wallet = getPlayerWallet(authenticated.user, data[0].remaining_points + 0);
-    const totalPoints = await getBasePoints(authenticated);
-    const spentResponse = await client
-      .from("reward_redemptions")
-      .select("cost_points")
-      .eq("user_id", authenticated.user.id);
-    const spentPoints = (spentResponse.data ?? []).reduce(
-      (sum, row) => sum + Number(row.cost_points ?? 0),
-      0,
-    );
-    const persistentWallet = {
-      totalPoints: typeof totalPoints === "number" ? totalPoints : data[0].remaining_points,
-      spentPoints,
-      availablePoints: data[0].remaining_points,
-      unlockedRewards: (await client
-        .from("reward_redemptions")
-        .select("reward_id, created_at")
-        .eq("user_id", authenticated.user.id)).data?.map((row) => ({
-          rewardId: row.reward_id,
-          unlockedAt: row.created_at,
-        })) ?? [],
-      equippedEmblem: reward.category === "emblem" ? reward.id : null,
-      matchesPlayed: wallet.matchesPlayed,
-      multiplayerWins: wallet.multiplayerWins,
-    };
+    syncExtrasRedemption(authenticated.user, reward);
+    const wallet = await buildPersistentWallet(authenticated, client);
     return sendJson(res, 200, {
       message: `${reward.title} berhasil ditukarkan!`,
       reward,
-      wallet: persistentWallet,
+      wallet,
     });
   }
-  if (error && !String(error.message ?? "").includes("Unknown RPC")) {
-    if (String(error.message ?? "").includes("Insufficient")) {
-      const basePoints = await getBasePoints(authenticated);
-      const wallet = getPlayerWallet(authenticated.user, basePoints);
-      return sendJson(res, 400, {
-        error: `Poin belum cukup. Butuh ${reward.cost} poin, tersisa ${wallet.availablePoints} poin.`,
-      });
-    }
+
+  const errorMessage = String(error?.message ?? "");
+  if (errorMessage.includes("already owned")) {
+    return sendJson(res, 400, { error: "Hadiah ini sudah dimiliki" });
   }
 
-  const basePoints = await getBasePoints(authenticated);
+  const { basePoints } = await getProfileSnapshot(authenticated);
+  hydrateValidatedMoves(authenticated.user, clientMoves, basePoints);
   const result = redeemPlayerReward(authenticated.user, reward, basePoints);
   if (!result.ok) {
     return sendJson(res, 400, { error: result.error });
   }
 
+  const wallet = await buildPersistentWallet(authenticated, client);
   return sendJson(res, 200, {
     message: `${reward.title} berhasil ditukarkan!`,
     reward,
-    wallet: result.wallet,
+    wallet,
   });
 }

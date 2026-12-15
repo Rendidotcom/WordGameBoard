@@ -154,6 +154,7 @@ export function playTurnReminderSound(urgent = false) {
 }
 
 export function createRewardsController({
+  getMoves,
   onStatus,
   onProfileRefresh,
   onNavigateShop,
@@ -310,16 +311,29 @@ export function createRewardsController({
     els.modal.showModal();
   }
 
-  async function redeemReward(rewardId) {
+  async function redeemReward(rewardId, buttonEl = null) {
+    const prevLabel = buttonEl?.textContent;
+    if (buttonEl) {
+      buttonEl.disabled = true;
+      buttonEl.textContent = "Menukarkan...";
+    }
     try {
       const result = await apiRequest("/api/rewards", {
         method: "POST",
-        body: JSON.stringify({ action: "redeem", rewardId }),
+        body: JSON.stringify({
+          action: "redeem",
+          rewardId,
+          clientMoves: typeof getMoves === "function" ? getMoves() : [],
+        }),
       });
       playCelebrationChime(true);
       onStatus(result.message || "Hadiah berhasil ditukarkan!", false);
       await onProfileRefresh(result.wallet ?? null);
     } catch (error) {
+      if (buttonEl) {
+        buttonEl.disabled = false;
+        buttonEl.textContent = prevLabel || "Tukarkan";
+      }
       onStatus(error.message, true);
     }
   }
@@ -539,7 +553,7 @@ export function createRewardsController({
         actionBtn.className = "primary-button";
         actionBtn.textContent = "Tukarkan";
         actionBtn.disabled = available < reward.cost;
-        actionBtn.addEventListener("click", () => redeemReward(reward.id));
+        actionBtn.addEventListener("click", () => redeemReward(reward.id, actionBtn));
       }
 
       footer.append(cost, actionBtn);

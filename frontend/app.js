@@ -254,6 +254,7 @@ function mergeAccountState(serverUser, serverMoves = []) {
 }
 
 const rewardsController = createRewardsController({
+  getMoves: () => latestMoves,
   onStatus: showStatus,
   onProfileRefresh: async (walletPatch = null) => {
     if (walletPatch) {

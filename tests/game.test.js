@@ -26,6 +26,7 @@ import {
   creditMultiplayerPoints,
   getFallbackMoves,
   getPlayerWallet,
+  hydrateValidatedMoves,
   recordFallbackMove,
   redeemPlayerReward,
 } from "../api/_lib/supabase.js";
@@ -382,4 +383,31 @@ test("supports full 4-player turn rotation and lazy sync when a turn deadline ex
   assert.equal(synced.turnNumber, 5);
   const view = serializeRoomForUser(synced, players[0].id);
   assert.ok(view.remainingMs > 50_000 && view.remainingMs <= 60_000);
+});
+
+test("hydrates validated client moves when server state is empty and avoids double counting", () => {
+  const user = { id: "u-hydrate-1", email: "hyd@example.com", user_metadata: { username: "Hydrate" } };
+  const clientMoves = [
+    { id: "m-1", word: "quiz", points: 22, language: "en", mode: "solo" },
+    { id: "m-2", word: "rumah", points: 10, language: "id", mode: "solo" },
+    { id: "m-bad", word: "ada", points: 9999, language: "id", mode: "solo" },
+  ];
+
+  // Hydrates 32 valid points (ignores forged 9999-pt move)
+  const wallet = hydrateValidatedMoves(user, clientMoves, 0);
+  assert.equal(wallet.totalPoints, 32);
+  assert.equal(wallet.availablePoints, 32);
+
+  // Redeeming 25-pt Indonesian emblem succeeds and auto-equips
+  const emblem = getRewardById("emblem-id-sastrawan");
+  const redeemed = redeemPlayerReward(user, emblem, 0);
+  assert.equal(redeemed.ok, true);
+  assert.equal(redeemed.wallet.availablePoints, 7);
+  assert.equal(redeemed.wallet.spentPoints, 25);
+  assert.equal(redeemed.wallet.equippedEmblem, "emblem-id-sastrawan");
+
+  // Re-hydrating same moves or higher basePoints does not double count
+  const noDouble = hydrateValidatedMoves(user, clientMoves, 32);
+  assert.equal(noDouble.totalPoints, 32);
+  assert.equal(noDouble.availablePoints, 7);
 });

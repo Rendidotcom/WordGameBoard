@@ -37,6 +37,13 @@ export function getProfile() {
   return apiRequest("/api/profile");
 }
 
+export function redeemReward(rewardId) {
+  return apiRequest("/api/redeem", {
+    method: "POST",
+    body: JSON.stringify({ rewardId }),
+  });
+}
+
 export function logout() {
   return apiRequest("/api/logout", { method: "POST" });
 }

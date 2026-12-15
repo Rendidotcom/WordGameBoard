@@ -1,4 +1,4 @@
-import { getProfile, logout } from "./auth.js";
+import { getProfile, logout, redeemReward } from "./auth.js";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -46,6 +46,7 @@ const elements = {
   wordList: document.getElementById("word-list"),
   moveCount: document.getElementById("move-count"),
   turnBadge: document.getElementById("turn-badge"),
+  rewardButtons: [...document.querySelectorAll(".reward-button")],
 };
 
 let profile;
@@ -304,6 +305,36 @@ function renderHistory(moves) {
   });
 }
 
+function renderRewards() {
+  for (const button of elements.rewardButtons) {
+    const reward = {
+      badge: 50,
+      theme: 100,
+      voucher: 250,
+    }[button.dataset.rewardId];
+    button.disabled = !profile || profile.points < reward;
+  }
+}
+
+async function claimReward(event) {
+  const button = event.currentTarget;
+  const rewardId = button.dataset.rewardId;
+  button.disabled = true;
+  button.textContent = "Memproses...";
+  try {
+    const data = await redeemReward(rewardId);
+    profile.points = data.points;
+    elements.points.textContent = data.points.toString();
+    renderRewards();
+    showStatus(`Selamat! ${data.reward.name} berhasil diambil.`, false);
+  } catch (error) {
+    showStatus(error.message);
+  } finally {
+    button.textContent = "Ambil hadiah";
+    renderRewards();
+  }
+}
+
 async function submitWord() {
   let candidate;
   try {
@@ -340,6 +371,7 @@ async function submitWord() {
     profile = profileData.user;
     elements.points.textContent = profile.points.toString();
     renderHistory(profileData.moves);
+    renderRewards();
     renderAll();
     showStatus(`${candidate.word.toUpperCase()} diterima! +${data.addedPoints} poin`, false);
   } catch (error) {
@@ -358,6 +390,7 @@ async function initialize() {
     elements.points.textContent = profile.points.toString();
     elements.turnBadge.textContent = `Giliran ${moveNumber}`;
     renderHistory(data.moves);
+    renderRewards();
     tileBag = buildTileBag();
     rack = drawTiles(RACK_SIZE);
     renderAll();
@@ -369,6 +402,9 @@ async function initialize() {
 elements.clear.addEventListener("click", clearNewTiles);
 elements.shuffle.addEventListener("click", shuffleRack);
 elements.submit.addEventListener("click", submitWord);
+elements.rewardButtons.forEach((button) => {
+  button.addEventListener("click", claimReward);
+});
 elements.logout.addEventListener("click", async () => {
   try {
     await logout();

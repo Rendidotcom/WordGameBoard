@@ -11,7 +11,7 @@ export default async function handler(req, res) {
     }
 
     const client = getUserClient(authenticated.accessToken);
-    const [{ data: profile, error: profileError }, { data: moves, error: movesError }] =
+    const [{ data: profile, error: profileError }, { data: moves, error: movesError }, { data: redemptions, error: redemptionsError }] =
       await Promise.all([
         client
           .from("profiles")
@@ -24,9 +24,15 @@ export default async function handler(req, res) {
           .eq("user_id", authenticated.user.id)
           .order("created_at", { ascending: false })
           .limit(20),
+        client
+          .from("reward_redemptions")
+          .select("id, reward_id, reward_name, cost_points, created_at")
+          .eq("user_id", authenticated.user.id)
+          .order("created_at", { ascending: false })
+          .limit(20),
       ]);
 
-    if (profileError || movesError) {
+    if (profileError || movesError || redemptionsError) {
       return sendJson(res, 500, { error: "Unable to load profile" });
     }
 
@@ -38,6 +44,7 @@ export default async function handler(req, res) {
         points: profile.points,
       },
       moves: moves ?? [],
+      redemptions: redemptions ?? [],
     });
   } catch (error) {
     console.error("Profile lookup failed", error);

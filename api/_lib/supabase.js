@@ -438,7 +438,14 @@ function persistToDisk() {
       moves: mockStore.moves.slice(-500),
       accountExtras: [...accountExtras.entries()],
     };
-    fs.writeFileSync(persistFilePath, JSON.stringify(payload), "utf8");
+    const serialized = JSON.stringify(payload);
+    const tmpPath = `${persistFilePath}.tmp.${process.pid}`;
+    try {
+      fs.writeFileSync(tmpPath, serialized, "utf8");
+      fs.renameSync(tmpPath, persistFilePath);
+    } catch {
+      fs.writeFileSync(persistFilePath, serialized, "utf8");
+    }
   } catch {
     // Ignore disk persistence errors in read-only environments
   }
@@ -619,7 +626,7 @@ export function getPlayerWallet(user, basePoints = null) {
   };
 }
 
-export function creditMultiplayerPoints(user, { word, points, language = "id", roomCode = null }) {
+export function creditMultiplayerPoints(user, { word, points, language = "id", roomCode = null, moveId = null }) {
   const normalized = normalizeWord(word);
   const addedPoints = Math.max(1, Math.round(points));
   getOrCreateFallbackProfile(user);
@@ -627,7 +634,7 @@ export function creditMultiplayerPoints(user, { word, points, language = "id", r
   extras.bonusPoints += addedPoints;
 
   const move = {
-    id: crypto.randomUUID(),
+    id: moveId || crypto.randomUUID(),
     user_id: user.id,
     word: normalized,
     points: addedPoints,

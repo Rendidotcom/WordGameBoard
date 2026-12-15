@@ -1,4 +1,4 @@
-import { apiRequest } from "./auth.js?v=4";
+import { apiRequest } from "./auth.js?v=5";
 
 const CATEGORY_LABELS = {
   emblem: "Emblem",
@@ -318,7 +318,7 @@ export function createRewardsController({
       });
       playCelebrationChime(true);
       onStatus(result.message || "Hadiah berhasil ditukarkan!", false);
-      await onProfileRefresh();
+      await onProfileRefresh(result.wallet ?? null);
     } catch (error) {
       onStatus(error.message, true);
     }
@@ -326,12 +326,14 @@ export function createRewardsController({
 
   async function equipEmblem(rewardId) {
     try {
-      await apiRequest("/api/rewards", {
+      const result = await apiRequest("/api/rewards", {
         method: "POST",
         body: JSON.stringify({ action: "equip", rewardId }),
       });
       onStatus("Emblem profil diperbarui.", false);
-      await onProfileRefresh();
+      await onProfileRefresh(
+        result.wallet ?? { equippedEmblem: result.equippedEmblem ?? null },
+      );
     } catch (error) {
       onStatus(error.message, true);
     }

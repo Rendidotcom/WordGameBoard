@@ -536,8 +536,9 @@ export async function submitRoomMove(code, user, placements) {
   room.consecutivePasses = 0;
 
   const createdAt = new Date().toISOString();
+  const moveId = crypto.randomUUID();
   const moveRecord = {
-    id: crypto.randomUUID(),
+    id: moveId,
     userId: currentPlayer.id,
     username: currentPlayer.username,
     word: word.toLowerCase(),
@@ -556,6 +557,7 @@ export async function submitRoomMove(code, user, placements) {
     points: earnedPoints,
     language: room.language,
     roomCode: room.code,
+    moveId,
   });
 
   if (room.tileBag.length === 0 && currentPlayer.rack.length === 0) {

@@ -1,6 +1,6 @@
-import { getProfile, logout } from "./auth.js?v=4";
-import { createMultiplayerController } from "./multiplayer-ui.js?v=4";
-import { createRewardsController, playCelebrationChime } from "./rewards-ui.js?v=4";
+import { getProfile, logout } from "./auth.js?v=5";
+import { createMultiplayerController } from "./multiplayer-ui.js?v=5";
+import { createRewardsController, playCelebrationChime } from "./rewards-ui.js?v=5";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -88,6 +88,8 @@ const elements = {
   },
 };
 
+const ACCOUNT_SNAPSHOT_PREFIX = "wgb_account_snapshot_v1_";
+
 let profile;
 let latestMoves = [];
 let rack = [];
@@ -97,45 +99,243 @@ let boardTiles = new Map();
 let moveNumber = 1;
 let selectedLanguage = getSavedLanguage();
 let activeView = "solo";
+let mutationEpoch = 0;
+let profileRequestSeq = 0;
+
+function getSnapshotKey(userId) {
+  return userId ? `${ACCOUNT_SNAPSHOT_PREFIX}${userId}` : null;
+}
+
+function loadAccountSnapshot(userId) {
+  const key = getSnapshotKey(userId);
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveAccountSnapshot(userObj, movesArr) {
+  const key = getSnapshotKey(userObj?.id);
+  if (!key) return;
+  try {
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        totalPoints: Number(userObj.points ?? 0),
+        spentPoints: Number(userObj.spentPoints ?? 0),
+        unlockedRewards: Array.isArray(userObj.unlockedRewards) ? userObj.unlockedRewards : [],
+        equippedEmblem: userObj.equippedEmblem ?? null,
+        matchesPlayed: Number(userObj.matchesPlayed ?? 0),
+        multiplayerWins: Number(userObj.multiplayerWins ?? 0),
+        moves: Array.isArray(movesArr) ? movesArr.slice(0, 100) : [],
+        updatedAt: Date.now(),
+      }),
+    );
+  } catch {
+    // Ignore storage access failures
+  }
+}
+
+function dedupeAndSortMoves(...lists) {
+  const byId = new Map();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const rawMove of list) {
+      if (!rawMove?.id) continue;
+      const normalized = {
+        ...rawMove,
+        word: String(rawMove.word ?? "").toLowerCase(),
+        points: Number(rawMove.points ?? 0),
+        created_at: rawMove.created_at || rawMove.createdAt || new Date().toISOString(),
+      };
+      const existing = byId.get(normalized.id);
+      if (!existing) {
+        byId.set(normalized.id, normalized);
+      } else {
+        byId.set(normalized.id, {
+          ...existing,
+          ...normalized,
+          language: existing.language || normalized.language,
+          mode: existing.mode || normalized.mode,
+          room_code: existing.room_code || normalized.room_code,
+        });
+      }
+    }
+  }
+  return [...byId.values()]
+    .sort((a, b) => (String(a.created_at) < String(b.created_at) ? 1 : -1))
+    .slice(0, 100);
+}
+
+function mergeUnlockedRewards(...lists) {
+  const map = new Map();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (entry?.rewardId && !map.has(entry.rewardId)) {
+        map.set(entry.rewardId, entry);
+      }
+    }
+  }
+  return [...map.values()];
+}
+
+function mergeAccountState(serverUser, serverMoves = []) {
+  const userId = serverUser?.id || profile?.id;
+  if (!userId) return;
+  const sameInMemory = profile && profile.id === userId;
+  const curProfile = sameInMemory ? profile : null;
+  const curMoves = sameInMemory ? latestMoves : [];
+  const snap = loadAccountSnapshot(userId);
+
+  const totalPoints = Math.max(
+    Number(serverUser?.points ?? 0),
+    Number(curProfile?.points ?? 0),
+    Number(snap?.totalPoints ?? 0),
+  );
+  const spentPoints = Math.max(
+    Number(serverUser?.spentPoints ?? 0),
+    Number(curProfile?.spentPoints ?? 0),
+    Number(snap?.spentPoints ?? 0),
+  );
+  const availablePoints = Math.max(0, totalPoints - spentPoints);
+  const unlockedRewards = mergeUnlockedRewards(
+    serverUser?.unlockedRewards,
+    curProfile?.unlockedRewards,
+    snap?.unlockedRewards,
+  );
+  const ownedIds = new Set(unlockedRewards.map((r) => r.rewardId));
+  let equippedEmblem = null;
+  if (serverUser && "equippedEmblem" in serverUser && serverUser.equippedEmblem && ownedIds.has(serverUser.equippedEmblem)) {
+    equippedEmblem = serverUser.equippedEmblem;
+  } else if (curProfile?.equippedEmblem && ownedIds.has(curProfile.equippedEmblem)) {
+    equippedEmblem = curProfile.equippedEmblem;
+  } else if (snap?.equippedEmblem && ownedIds.has(snap.equippedEmblem)) {
+    equippedEmblem = snap.equippedEmblem;
+  }
+
+  if (
+    curProfile &&
+    curProfile.equippedEmblem === null &&
+    (serverUser?.unlockedRewards?.length ?? 0) >= unlockedRewards.length &&
+    serverUser?.equippedEmblem === null
+  ) {
+    equippedEmblem = null;
+  }
+
+  profile = {
+    ...(curProfile || {}),
+    ...(serverUser || {}),
+    id: userId,
+    points: totalPoints,
+    spentPoints,
+    availablePoints,
+    unlockedRewards,
+    equippedEmblem,
+    matchesPlayed: Math.max(
+      Number(serverUser?.matchesPlayed ?? 0),
+      Number(curProfile?.matchesPlayed ?? 0),
+      Number(snap?.matchesPlayed ?? 0),
+    ),
+    multiplayerWins: Math.max(
+      Number(serverUser?.multiplayerWins ?? 0),
+      Number(curProfile?.multiplayerWins ?? 0),
+      Number(snap?.multiplayerWins ?? 0),
+    ),
+  };
+
+  latestMoves = dedupeAndSortMoves(curMoves, serverMoves, snap?.moves);
+  saveAccountSnapshot(profile, latestMoves);
+}
 
 const rewardsController = createRewardsController({
   onStatus: showStatus,
-  onProfileRefresh: refreshAccountAndViews,
+  onProfileRefresh: async (walletPatch = null) => {
+    if (walletPatch) {
+      applyWalletToProfile(walletPatch);
+    }
+    await refreshAccountAndViews();
+  },
   onNavigateShop: () => switchView("rewards"),
 });
 
-function applyWalletToProfile(wallet) {
-  if (!profile || !wallet) return;
-  if (typeof wallet.totalPoints === "number") profile.points = wallet.totalPoints;
-  if (typeof wallet.availablePoints === "number") profile.availablePoints = wallet.availablePoints;
-  if (typeof wallet.spentPoints === "number") profile.spentPoints = wallet.spentPoints;
-  if (Array.isArray(wallet.unlockedRewards)) profile.unlockedRewards = wallet.unlockedRewards;
-  if ("equippedEmblem" in wallet) profile.equippedEmblem = wallet.equippedEmblem;
-  if (typeof wallet.matchesPlayed === "number") profile.matchesPlayed = wallet.matchesPlayed;
-  if (typeof wallet.multiplayerWins === "number") profile.multiplayerWins = wallet.multiplayerWins;
+function applyWalletToProfile(wallet = {}, options = {}) {
+  if (!profile) return;
+  mutationEpoch += 1;
+  const snap = loadAccountSnapshot(profile.id);
+  const addedMovePoints = Math.max(0, Number(options.addedMovePoints ?? 0));
+
+  const nextTotal = Math.max(
+    Number(wallet?.totalPoints ?? 0),
+    Number(profile.points ?? 0) + addedMovePoints,
+    Number(snap?.totalPoints ?? 0) + addedMovePoints,
+  );
+  const nextSpent = Math.max(
+    Number(wallet?.spentPoints ?? 0),
+    Number(profile.spentPoints ?? 0),
+    Number(snap?.spentPoints ?? 0),
+  );
+  const nextUnlocked = mergeUnlockedRewards(
+    wallet?.unlockedRewards,
+    profile.unlockedRewards,
+    snap?.unlockedRewards,
+  );
+
+  profile.points = nextTotal;
+  profile.spentPoints = nextSpent;
+  profile.availablePoints = Math.max(0, nextTotal - nextSpent);
+  profile.unlockedRewards = nextUnlocked;
+  if (wallet && "equippedEmblem" in wallet) {
+    profile.equippedEmblem = wallet.equippedEmblem;
+  }
+  profile.matchesPlayed = Math.max(
+    Number(wallet?.matchesPlayed ?? 0),
+    Number(profile.matchesPlayed ?? 0),
+    Number(snap?.matchesPlayed ?? 0),
+  );
+  profile.multiplayerWins = Math.max(
+    Number(wallet?.multiplayerWins ?? 0),
+    Number(profile.multiplayerWins ?? 0),
+    Number(snap?.multiplayerWins ?? 0),
+  );
+
+  saveAccountSnapshot(profile, latestMoves);
   updateHeaderAccount();
   rewardsController.renderDashboard(profile, latestMoves);
   rewardsController.renderShop(profile);
 }
 
 function prependMove(move) {
-  if (!move?.id) return;
-  if (!latestMoves.some((m) => m.id === move.id)) {
-    latestMoves = [move, ...latestMoves].slice(0, 100);
+  if (!move?.id) return false;
+  const snap = profile?.id ? loadAccountSnapshot(profile.id) : null;
+  const alreadyInMemory = latestMoves.some((m) => m.id === move.id);
+  const alreadyInSnap = Boolean(snap?.moves?.some((m) => m.id === move.id));
+  latestMoves = dedupeAndSortMoves([move], latestMoves, snap?.moves);
+  if (profile) {
+    saveAccountSnapshot(profile, latestMoves);
   }
+  return !alreadyInMemory && !alreadyInSnap;
 }
 
 const multiplayerController = createMultiplayerController({
   getProfile: () => profile,
   onStatus: showStatus,
   onWalletUpdated: (wallet, move = null) => {
-    if (move) {
-      prependMove(move);
+    mutationEpoch += 1;
+    const isNewMove = move ? prependMove(move) : false;
+    if (isNewMove || move) {
       renderHistory(latestMoves);
     }
-    if (wallet) {
-      applyWalletToProfile(wallet);
-    } else if (move && profile) {
+    if (wallet || isNewMove) {
+      applyWalletToProfile(wallet ?? {}, {
+        addedMovePoints: isNewMove ? Number(move?.points ?? 0) : 0,
+      });
+    } else if (profile) {
       rewardsController.renderDashboard(profile, latestMoves);
     }
     refreshAccountAndViews();
@@ -200,19 +400,23 @@ function updateHeaderAccount() {
 }
 
 async function refreshAccountAndViews() {
+  const startEpoch = mutationEpoch;
+  const reqSeq = ++profileRequestSeq;
   try {
     const data = await getProfile();
-    if (data?.user) {
-      profile = data.user;
+    if (reqSeq !== profileRequestSeq || startEpoch !== mutationEpoch) {
+      return;
     }
-    if (Array.isArray(data?.moves)) {
-      latestMoves = data.moves;
-    }
+    mergeAccountState(data?.user, data?.moves ?? []);
     updateHeaderAccount();
     renderHistory(latestMoves);
     rewardsController.renderDashboard(profile, latestMoves);
     rewardsController.renderShop(profile);
-  } catch {
+  } catch (error) {
+    if (error?.status === 401) {
+      showStatus("Sesi berakhir, mengarahkan ke halaman masuk...", true);
+      setTimeout(() => window.location.replace("login.html"), 1000);
+    }
     // Keep existing view if refresh fails transiently
   }
 }
@@ -610,19 +814,18 @@ async function submitWord() {
     for (const index of candidate.indexes) {
       boardTiles.get(index).isNew = false;
     }
-    if (data.move) {
-      prependMove(data.move);
+    mutationEpoch += 1;
+    const isNewMove = data.move ? prependMove(data.move) : false;
+    if (isNewMove || data.move) {
       renderHistory(latestMoves);
     }
-    if (data.wallet) {
-      applyWalletToProfile(data.wallet);
-    } else if (profile) {
-      profile.points = Number(data.points ?? profile.points ?? 0);
-      profile.availablePoints = Number(data.availablePoints ?? data.points ?? profile.availablePoints ?? 0);
-      updateHeaderAccount();
-      rewardsController.renderDashboard(profile, latestMoves);
-      rewardsController.renderShop(profile);
-    }
+    applyWalletToProfile(
+      data.wallet ?? {
+        totalPoints: Number(data.points ?? profile?.points ?? 0),
+        availablePoints: Number(data.availablePoints ?? data.points ?? profile?.availablePoints ?? 0),
+      },
+      { addedMovePoints: isNewMove ? Number(data.addedPoints ?? data.move?.points ?? 0) : 0 },
+    );
     rack.push(...drawTiles(RACK_SIZE - rack.length));
     moveNumber += 1;
     elements.turnBadge.textContent = `Giliran ${moveNumber}`;
@@ -653,8 +856,7 @@ async function initialize() {
       getProfile(),
       rewardsController.loadCatalog(),
     ]);
-    profile = data.user;
-    latestMoves = data.moves ?? [];
+    mergeAccountState(data.user, data.moves ?? []);
     updateHeaderAccount();
     elements.turnBadge.textContent = `Giliran ${moveNumber}`;
     renderLanguageSelector();

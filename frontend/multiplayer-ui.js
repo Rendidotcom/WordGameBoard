@@ -1,5 +1,5 @@
-import { apiRequest } from "./auth.js?v=4";
-import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=4";
+import { apiRequest } from "./auth.js?v=5";
+import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=5";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -425,7 +425,7 @@ export function createMultiplayerController({
       (isNewMove && newestMove?.userId === me?.id) ||
       (prevStatus === "PLAYING" && room.status === "FINISHED")
     ) {
-      onWalletUpdated(null);
+      onWalletUpdated(null, isNewMove && newestMove?.userId === me?.id ? newestMove : null);
     }
 
     renderRoom();
@@ -687,6 +687,9 @@ export function createMultiplayerController({
           placements,
         }),
       });
+      if (data.move?.id) {
+        lastSyncedMoveId = data.move.id;
+      }
       if (data.personalWallet || data.personalMove || data.move) {
         onWalletUpdated(data.personalWallet ?? null, data.personalMove ?? data.move ?? null);
       }

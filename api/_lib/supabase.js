@@ -28,7 +28,11 @@ function createMockSession(user) {
     access_token: accessToken,
     refresh_token: refreshToken,
     expires_in: 3600,
-    user: { id: user.id, email: user.email },
+    user: {
+      id: user.id,
+      email: user.email,
+      user_metadata: { ...(user.user_metadata ?? {}) },
+    },
   };
   mockStore.sessionsByAccessToken.set(accessToken, session);
   mockStore.sessionsByRefreshToken.set(refreshToken, session);
@@ -149,6 +153,7 @@ function createMockClient(accessToken = null) {
           id,
           email: normalizedEmail,
           passwordHash: hashPassword(password),
+          user_metadata: { username },
         };
         mockStore.usersByEmail.set(normalizedEmail, userRecord);
         mockStore.usersById.set(id, userRecord);
@@ -163,7 +168,11 @@ function createMockClient(accessToken = null) {
         persistToDisk();
         return {
           data: {
-            user: { id, email: normalizedEmail },
+            user: {
+              id,
+              email: normalizedEmail,
+              user_metadata: { ...userRecord.user_metadata },
+            },
             session,
           },
           error: null,
@@ -184,7 +193,11 @@ function createMockClient(accessToken = null) {
         persistToDisk();
         return {
           data: {
-            user: { id: userRecord.id, email: userRecord.email },
+            user: {
+              id: userRecord.id,
+              email: userRecord.email,
+              user_metadata: { ...(userRecord.user_metadata ?? {}) },
+            },
             session,
           },
           error: null,
@@ -377,6 +390,28 @@ function createMockClient(accessToken = null) {
             cost_points: reward.cost,
             remaining_points: result.wallet.availablePoints,
           }],
+          error: null,
+        };
+      }
+
+      if (fnName === "equip_emblem") {
+        const { p_user_id, p_emblem_id } = params ?? {};
+        if (!p_user_id || p_user_id !== session.user.id) {
+          return { data: null, error: new Error("Unauthorized") };
+        }
+        const ownedRewardIds = mockStore.rewardRedemptions
+          .filter((r) => r.user_id === p_user_id)
+          .map((r) => r.reward_id);
+        const equipped = equipPlayerEmblem(
+          session.user,
+          p_emblem_id === undefined ? null : p_emblem_id,
+          { ownedRewardIds },
+        );
+        if (!equipped.ok) {
+          return { data: null, error: new Error(equipped.error) };
+        }
+        return {
+          data: [{ equipped_emblem: equipped.equippedEmblem }],
           error: null,
         };
       }
@@ -851,6 +886,52 @@ export function isRealRemoteToken(accessToken) {
     Boolean(accessToken) &&
     !String(accessToken).startsWith("mock_access_")
   );
+}
+
+export async function updateRemoteUserMetadata(accessToken, user, patch) {
+  if (!user?.id || !patch || typeof patch !== "object") {
+    return { ok: false, user: null };
+  }
+
+  if (isRealRemoteToken(accessToken)) {
+    const config = getConfiguration();
+    try {
+      const response = await fetch(`${config.url}/auth/v1/user`, {
+        method: "PUT",
+        headers: {
+          apikey: config.anonKey,
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ data: patch }),
+      });
+      if (response.ok) {
+        const updatedUser = await response.json().catch(() => null);
+        return { ok: true, user: updatedUser?.id ? updatedUser : null };
+      }
+    } catch {
+      // Ignore transient network errors when updating user_metadata
+    }
+    return { ok: false, user: null };
+  }
+
+  const userRecord = mockStore.usersById.get(user.id);
+  const nextMeta = {
+    ...(userRecord?.user_metadata ?? user.user_metadata ?? {}),
+    ...patch,
+  };
+  if (userRecord) {
+    userRecord.user_metadata = nextMeta;
+  }
+  const session = accessToken ? mockStore.sessionsByAccessToken.get(accessToken) : null;
+  if (session?.user) {
+    session.user.user_metadata = { ...nextMeta };
+  }
+  if (typeof user === "object") {
+    user.user_metadata = { ...nextMeta };
+  }
+  persistToDisk();
+  return { ok: true, user: { ...user, user_metadata: nextMeta } };
 }
 
 export async function creditPersistedMove(accessToken, user, args, { nonBlockingRemote = false } = {}) {

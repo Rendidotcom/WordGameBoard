@@ -45,6 +45,17 @@ function cacheVerifiedUser(token, user) {
   VERIFIED_TOKEN_CACHE.set(getTokenCacheKey(token), { user, expiresAt });
 }
 
+export function updateCachedUser(token, user) {
+  if (!token || !user?.id || String(token).startsWith("mock_access_")) return;
+  const key = getTokenCacheKey(token);
+  const existing = VERIFIED_TOKEN_CACHE.get(key);
+  if (existing && Date.now() < existing.expiresAt) {
+    VERIFIED_TOKEN_CACHE.set(key, { user, expiresAt: existing.expiresAt });
+  } else {
+    cacheVerifiedUser(token, user);
+  }
+}
+
 function parseCookies(cookieHeader = "") {
   return Object.fromEntries(
     cookieHeader

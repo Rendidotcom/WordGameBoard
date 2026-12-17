@@ -1,4 +1,4 @@
-import { apiRequest } from "./auth.js?v=8";
+import { apiRequest } from "./auth.js?v=9";
 
 const CATEGORY_LABELS = {
   emblem: "Emblem",
@@ -368,7 +368,12 @@ export function createRewardsController({
     try {
       const result = await apiRequest("/api/rewards", {
         method: "POST",
-        body: JSON.stringify({ action: "equip", rewardId }),
+        body: JSON.stringify({
+          action: "equip",
+          rewardId,
+          clientMoves: typeof getMoves === "function" ? getMoves() : [],
+          clientUnlockedRewards: (lastProfile?.unlockedRewards ?? []).map((r) => r.rewardId),
+        }),
       });
       onStatus(
         rewardId === null ? "Emblem dilepas dari profil." : "Emblem profil diperbarui.",

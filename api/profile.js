@@ -1,5 +1,6 @@
 import { getRequestUser, getUserClient } from "./_lib/auth.js";
 import { requireMethod, sendJson } from "./_lib/http.js";
+import { getRewardById } from "./_lib/rewards.js";
 import {
   flushPendingRemoteWrites,
   getFallbackMoves,
@@ -40,6 +41,40 @@ async function fetchMoveRows(client, userId) {
     .order("created_at", { ascending: false })
     .limit(100);
   return { rows: basic.data, error: basic.error };
+}
+
+function resolveAuthoritativeEmblem({
+  user,
+  remoteDbEmblem,
+  walletEmblem,
+  unlockedRewards,
+  redemptionError,
+}) {
+  const meta = user?.user_metadata;
+  const metaHasEmblem = Boolean(meta && Object.hasOwn(meta, "equipped_emblem"));
+  const metaEmblem = metaHasEmblem ? (meta.equipped_emblem ?? null) : undefined;
+
+  const isOwnedOrValid = (id) => {
+    if (!id) return true;
+    const item = getRewardById(id);
+    if (!item || item.category !== "emblem") return false;
+    if (unlockedRewards.some((r) => r.rewardId === id)) return true;
+    return Boolean(redemptionError);
+  };
+
+  if (metaHasEmblem && isOwnedOrValid(metaEmblem)) {
+    return metaEmblem;
+  }
+  if (typeof remoteDbEmblem === "string" && remoteDbEmblem && isOwnedOrValid(remoteDbEmblem)) {
+    return remoteDbEmblem;
+  }
+  if (walletEmblem && isOwnedOrValid(walletEmblem)) {
+    return walletEmblem;
+  }
+  if (remoteDbEmblem !== undefined) {
+    return remoteDbEmblem;
+  }
+  return walletEmblem ?? null;
 }
 
 export default async function handler(req, res) {
@@ -90,28 +125,42 @@ export default async function handler(req, res) {
           unlockedAt: row.created_at,
         }))
       : [];
-    const remoteEmblem =
+    const remoteDbEmblem =
       hasEmblemCol && profileRow && "equipped_emblem" in profileRow
         ? profileRow.equipped_emblem ?? null
         : undefined;
 
-    if (!redemptionError || remoteEmblem !== undefined || typeof basePoints === "number") {
-      syncExtrasFromRemote(authenticated.user, {
-        unlockedRewards: remoteUnlockedRewards,
-        spentPoints: remoteSpentPoints,
-        equippedEmblem: remoteEmblem,
-        basePoints,
-      });
-    }
-
-    const wallet = getPlayerWallet(authenticated.user, basePoints);
+    const preWallet = getPlayerWallet(authenticated.user, basePoints);
     const unlockedMap = new Map();
-    for (const item of [...remoteUnlockedRewards, ...wallet.unlockedRewards]) {
+    for (const item of [...remoteUnlockedRewards, ...preWallet.unlockedRewards]) {
       if (item?.rewardId && !unlockedMap.has(item.rewardId)) {
         unlockedMap.set(item.rewardId, item);
       }
     }
     const mergedUnlockedRewards = [...unlockedMap.values()];
+
+    const authoritativeEmblem = resolveAuthoritativeEmblem({
+      user: authenticated.user,
+      remoteDbEmblem,
+      walletEmblem: preWallet.equippedEmblem,
+      unlockedRewards: mergedUnlockedRewards,
+      redemptionError,
+    });
+
+    if (
+      !redemptionError ||
+      authoritativeEmblem !== undefined ||
+      typeof basePoints === "number"
+    ) {
+      syncExtrasFromRemote(authenticated.user, {
+        unlockedRewards: remoteUnlockedRewards,
+        spentPoints: remoteSpentPoints,
+        equippedEmblem: authoritativeEmblem,
+        basePoints,
+      });
+    }
+
+    const wallet = getPlayerWallet(authenticated.user, basePoints);
     const persistentSpentPoints = Math.max(remoteSpentPoints, wallet.spentPoints);
     const persistentTotalPoints = Math.max(
       typeof basePoints === "number" ? basePoints : 0,
@@ -154,8 +203,7 @@ export default async function handler(req, res) {
         points: persistentTotalPoints,
         availablePoints: persistentAvailablePoints,
         spentPoints: persistentSpentPoints,
-        equippedEmblem:
-          remoteEmblem !== undefined ? remoteEmblem : wallet.equippedEmblem,
+        equippedEmblem: authoritativeEmblem,
         unlockedRewards: mergedUnlockedRewards,
         matchesPlayed: wallet.matchesPlayed,
         multiplayerWins: wallet.multiplayerWins,

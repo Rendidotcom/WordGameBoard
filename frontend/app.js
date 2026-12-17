@@ -1,6 +1,6 @@
-import { getProfile, logout, syncAccount } from "./auth.js?v=8";
-import { createMultiplayerController } from "./multiplayer-ui.js?v=8";
-import { createRewardsController, playCelebrationChime, playTileClickSound } from "./rewards-ui.js?v=8";
+import { getProfile, logout, syncAccount } from "./auth.js?v=9";
+import { createMultiplayerController } from "./multiplayer-ui.js?v=9";
+import { createRewardsController, playCelebrationChime, playTileClickSound } from "./rewards-ui.js?v=9";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -212,8 +212,17 @@ function mergeAccountState(serverUser, serverMoves = []) {
   const ownedIds = new Set(unlockedRewards.map((r) => r.rewardId));
   let equippedEmblem = null;
   if (serverUser && "equippedEmblem" in serverUser) {
-    if (serverUser.equippedEmblem && ownedIds.has(serverUser.equippedEmblem)) {
+    if (
+      serverUser.equippedEmblem &&
+      (ownedIds.has(serverUser.equippedEmblem) || rewardsController.getCatalogItem(serverUser.equippedEmblem)?.category === "emblem")
+    ) {
       equippedEmblem = serverUser.equippedEmblem;
+      if (!ownedIds.has(equippedEmblem)) {
+        unlockedRewards.push({
+          rewardId: equippedEmblem,
+          unlockedAt: new Date().toISOString(),
+        });
+      }
     } else if (serverUser.equippedEmblem === null) {
       equippedEmblem = null;
     }

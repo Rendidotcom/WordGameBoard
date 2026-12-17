@@ -581,3 +581,115 @@ test("persists earned points, reward redemption, and equipped emblem to disk acr
   }
 });
 
+test("already-redeemed emblem can be equipped, switched, and unequipped across profile refreshes", async () => {
+  const { default: profileHandler } = await import("../api/profile.js");
+  const { default: rewardsHandler } = await import("../api/rewards.js");
+  const supabase = getSupabaseClient();
+
+  const signUpRes = await supabase.auth.signUp({
+    email: "equipflow@example.com",
+    password: "password123",
+    options: { data: { username: "EquipTester" } },
+  });
+  assert.equal(signUpRes.error, null);
+  const user = signUpRes.data.user;
+  const token = signUpRes.data.session.access_token;
+
+  // Give enough points for two emblems (25 + 25 = 50+)
+  recordFallbackMove(user, "quiz", "en"); // +22
+  recordFallbackMove(user, "quiz", "en"); // +22
+  recordFallbackMove(user, "rumah", "id"); // +10 -> 54
+
+  const makeRes = () => {
+    const headers = {};
+    return {
+      statusCode: 200,
+      body: null,
+      setHeader(k, v) {
+        headers[k.toLowerCase()] = v;
+      },
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        this.body = payload;
+        return this;
+      },
+      end() {
+        return this;
+      },
+    };
+  };
+
+  // Redeem first emblem -> auto-equips
+  const redeem1Res = makeRes();
+  await rewardsHandler(
+    {
+      method: "POST",
+      headers: { cookie: `wgb_access=${encodeURIComponent(token)}` },
+      body: { action: "redeem", rewardId: "emblem-id-sastrawan" },
+    },
+    redeem1Res,
+  );
+  assert.equal(redeem1Res.statusCode, 200);
+  assert.equal(redeem1Res.body.wallet.equippedEmblem, "emblem-id-sastrawan");
+
+  // Redeem second emblem -> owned but first stays equipped
+  const redeem2Res = makeRes();
+  await rewardsHandler(
+    {
+      method: "POST",
+      headers: { cookie: `wgb_access=${encodeURIComponent(token)}` },
+      body: { action: "redeem", rewardId: "emblem-en-explorer" },
+    },
+    redeem2Res,
+  );
+  assert.equal(redeem2Res.statusCode, 200);
+  assert.equal(redeem2Res.body.wallet.equippedEmblem, "emblem-id-sastrawan");
+
+  // Equip the second already-redeemed emblem
+  const equip2Res = makeRes();
+  await rewardsHandler(
+    {
+      method: "POST",
+      headers: { cookie: `wgb_access=${encodeURIComponent(token)}` },
+      body: { action: "equip", rewardId: "emblem-en-explorer" },
+    },
+    equip2Res,
+  );
+  assert.equal(equip2Res.statusCode, 200);
+  assert.equal(equip2Res.body.equippedEmblem, "emblem-en-explorer");
+
+  // GET /api/profile must preserve the newly equipped emblem
+  const profRes = makeRes();
+  await profileHandler(
+    { method: "GET", headers: { cookie: `wgb_access=${encodeURIComponent(token)}` } },
+    profRes,
+  );
+  assert.equal(profRes.statusCode, 200);
+  assert.equal(profRes.body.user.equippedEmblem, "emblem-en-explorer");
+
+  // Unequip -> null persists across /api/profile
+  const unequipRes = makeRes();
+  await rewardsHandler(
+    {
+      method: "POST",
+      headers: { cookie: `wgb_access=${encodeURIComponent(token)}` },
+      body: { action: "equip", rewardId: null },
+    },
+    unequipRes,
+  );
+  assert.equal(unequipRes.statusCode, 200);
+  assert.equal(unequipRes.body.equippedEmblem, null);
+
+  const profAfterUnequip = makeRes();
+  await profileHandler(
+    { method: "GET", headers: { cookie: `wgb_access=${encodeURIComponent(token)}` } },
+    profAfterUnequip,
+  );
+  assert.equal(profAfterUnequip.statusCode, 200);
+  assert.equal(profAfterUnequip.body.user.equippedEmblem, null);
+});
+
+

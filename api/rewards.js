@@ -1,4 +1,4 @@
-import { getRequestUser, getUserClient } from "./_lib/auth.js";
+import { getRequestUser, getUserClient, updateCachedUser } from "./_lib/auth.js";
 import { requireMethod, sendJson } from "./_lib/http.js";
 import { getRewardById, REWARDS_CATALOG } from "./_lib/rewards.js";
 import {
@@ -11,6 +11,7 @@ import {
   syncExtrasFromRemote,
   syncExtrasRedemption,
   syncMovesToDatabase,
+  updateRemoteUserMetadata,
 } from "./_lib/supabase.js";
 
 async function getProfileSnapshot(authenticated) {
@@ -50,8 +51,76 @@ function mergeUnlockedLists(...lists) {
   return [...byId.values()];
 }
 
-async function buildPersistentWallet(authenticated, client) {
-  const [{ basePoints, equippedEmblem: remoteEmblem }, redemptionsRes] = await Promise.all([
+function resolveAuthoritativeEmblem({
+  user,
+  remoteDbEmblem,
+  walletEmblem,
+  unlockedRewards,
+  redemptionError,
+}) {
+  const meta = user?.user_metadata;
+  const metaHasEmblem = Boolean(meta && Object.hasOwn(meta, "equipped_emblem"));
+  const metaEmblem = metaHasEmblem ? (meta.equipped_emblem ?? null) : undefined;
+
+  const isOwnedOrValid = (id) => {
+    if (!id) return true;
+    const item = getRewardById(id);
+    if (!item || item.category !== "emblem") return false;
+    if (unlockedRewards.some((r) => r.rewardId === id)) return true;
+    return Boolean(redemptionError);
+  };
+
+  if (metaHasEmblem && isOwnedOrValid(metaEmblem)) {
+    return metaEmblem;
+  }
+  if (typeof remoteDbEmblem === "string" && remoteDbEmblem && isOwnedOrValid(remoteDbEmblem)) {
+    return remoteDbEmblem;
+  }
+  if (walletEmblem && isOwnedOrValid(walletEmblem)) {
+    return walletEmblem;
+  }
+  if (remoteDbEmblem !== undefined) {
+    return remoteDbEmblem;
+  }
+  return walletEmblem ?? null;
+}
+
+async function persistEquippedEmblemRemote(authenticated, client, equippedEmblem) {
+  let dbPersisted = false;
+
+  const rpcRes = await client.rpc("equip_emblem", {
+    p_user_id: authenticated.user.id,
+    p_emblem_id: equippedEmblem,
+  });
+  if (!rpcRes.error) {
+    dbPersisted = true;
+  } else {
+    const updateRes = await client
+      .from("profiles")
+      .update({ equipped_emblem: equippedEmblem })
+      .eq("id", authenticated.user.id)
+      .select("equipped_emblem")
+      .maybeSingle();
+    if (!updateRes.error && updateRes.data) {
+      dbPersisted = true;
+    }
+  }
+
+  const metaRes = await updateRemoteUserMetadata(
+    authenticated.accessToken,
+    authenticated.user,
+    { equipped_emblem: equippedEmblem },
+  );
+  if (metaRes?.ok && metaRes.user) {
+    authenticated.user = metaRes.user;
+    updateCachedUser(authenticated.accessToken, metaRes.user);
+  }
+
+  return dbPersisted || Boolean(metaRes?.ok);
+}
+
+async function buildPersistentWallet(authenticated, client, { preserveLocalEmblem = false } = {}) {
+  const [{ basePoints, equippedEmblem: remoteDbEmblem }, redemptionsRes] = await Promise.all([
     getProfileSnapshot(authenticated),
     client
       .from("reward_redemptions")
@@ -71,11 +140,23 @@ async function buildPersistentWallet(authenticated, client) {
     unlockedAt: row.created_at,
   }));
 
-  if (!redemptionsRes.error || remoteEmblem !== undefined || typeof basePoints === "number") {
+  const preWallet = getPlayerWallet(authenticated.user, basePoints);
+  const unlockedRewards = mergeUnlockedLists(remoteUnlocked, preWallet.unlockedRewards);
+  const authoritativeEmblem = preserveLocalEmblem
+    ? preWallet.equippedEmblem
+    : resolveAuthoritativeEmblem({
+        user: authenticated.user,
+        remoteDbEmblem,
+        walletEmblem: preWallet.equippedEmblem,
+        unlockedRewards,
+        redemptionError: redemptionsRes.error,
+      });
+
+  if (!redemptionsRes.error || authoritativeEmblem !== undefined || typeof basePoints === "number") {
     syncExtrasFromRemote(authenticated.user, {
       unlockedRewards: remoteUnlocked,
       spentPoints: remoteSpent,
-      equippedEmblem: remoteEmblem,
+      equippedEmblem: authoritativeEmblem,
       basePoints,
     });
   }
@@ -89,9 +170,8 @@ async function buildPersistentWallet(authenticated, client) {
     totalPoints,
     spentPoints,
     availablePoints,
-    unlockedRewards: mergeUnlockedLists(remoteUnlocked, wallet.unlockedRewards),
-    equippedEmblem:
-      remoteEmblem !== undefined ? remoteEmblem : (wallet.equippedEmblem ?? null),
+    unlockedRewards,
+    equippedEmblem: authoritativeEmblem ?? null,
     matchesPlayed: wallet.matchesPlayed,
     multiplayerWins: wallet.multiplayerWins,
   };
@@ -124,29 +204,67 @@ export default async function handler(req, res) {
 
   await flushPendingRemoteWrites(authenticated.user.id);
 
-  const { action, rewardId, clientMoves } = req.body ?? {};
+  const { action, rewardId, clientMoves, clientUnlockedRewards } = req.body ?? {};
   const client = getUserClient(authenticated.accessToken);
 
   if (action === "equip") {
-    const targetEmblem = rewardId === null ? null : String(rewardId ?? "").trim();
+    const targetEmblem =
+      rewardId === null || rewardId === undefined || rewardId === ""
+        ? null
+        : String(rewardId).trim().toLowerCase();
+
+    let rewardItem = null;
     if (targetEmblem !== null) {
-      const rewardItem = getRewardById(targetEmblem);
+      rewardItem = getRewardById(targetEmblem);
       if (!rewardItem || rewardItem.category !== "emblem") {
         return sendJson(res, 400, { error: "Emblem tidak ditemukan" });
       }
     }
 
-    const { data: ownedRows } = targetEmblem
+    const { data: ownedRows, error: ownedLookupError } = targetEmblem
       ? await client
           .from("reward_redemptions")
           .select("reward_id")
           .eq("user_id", authenticated.user.id)
           .eq("reward_id", targetEmblem)
-      : { data: [] };
+      : { data: [], error: null };
 
     const ownedRewardIds = Array.isArray(ownedRows)
-      ? ownedRows.map((row) => row.reward_id)
+      ? ownedRows.map((row) => String(row.reward_id).trim().toLowerCase())
       : [];
+
+    if (
+      targetEmblem &&
+      !ownedRewardIds.includes(targetEmblem) &&
+      Array.isArray(clientUnlockedRewards) &&
+      clientUnlockedRewards.map((id) => String(id).trim().toLowerCase()).includes(targetEmblem)
+    ) {
+      if (isRealRemoteToken(authenticated.accessToken) || (Array.isArray(clientMoves) && clientMoves.length > 0)) {
+        await syncMovesToDatabase(
+          authenticated.accessToken,
+          authenticated.user,
+          Array.isArray(clientMoves) ? clientMoves : [],
+        );
+      }
+
+      const { data: redeemedData, error: redeemErr } = await client.rpc("redeem_points", {
+        p_user_id: authenticated.user.id,
+        p_reward_id: targetEmblem,
+      });
+      if (!redeemErr && redeemedData?.[0]) {
+        ownedRewardIds.push(targetEmblem);
+        syncExtrasRedemption(authenticated.user, rewardItem, { autoEquip: false });
+      } else if (String(redeemErr?.message ?? "").includes("already owned")) {
+        ownedRewardIds.push(targetEmblem);
+        syncExtrasRedemption(authenticated.user, rewardItem, { autoEquip: false });
+      } else if (ownedLookupError) {
+        const currentWallet = getPlayerWallet(authenticated.user);
+        if (currentWallet.totalPoints >= rewardItem.cost) {
+          ownedRewardIds.push(targetEmblem);
+          syncExtrasRedemption(authenticated.user, rewardItem, { autoEquip: false });
+        }
+      }
+    }
 
     const result = equipPlayerEmblem(authenticated.user, targetEmblem, {
       ownedRewardIds,
@@ -155,24 +273,28 @@ export default async function handler(req, res) {
       return sendJson(res, 400, { error: result.error });
     }
 
-    await client
-      .from("profiles")
-      .update({ equipped_emblem: result.equippedEmblem })
-      .eq("id", authenticated.user.id);
+    const remoteSaved = await persistEquippedEmblemRemote(
+      authenticated,
+      client,
+      result.equippedEmblem,
+    );
 
     await req.app?.locals?.syncPlayerRoomsEmblem?.(
       authenticated.user.id,
       result.equippedEmblem,
     );
 
-    const wallet = await buildPersistentWallet(authenticated, client);
+    const wallet = await buildPersistentWallet(authenticated, client, {
+      preserveLocalEmblem: !remoteSaved,
+    });
     return sendJson(res, 200, {
       equippedEmblem: result.equippedEmblem,
       wallet: { ...wallet, equippedEmblem: result.equippedEmblem },
     });
   }
 
-  const reward = getRewardById(String(rewardId ?? "").trim());
+  const normalizedRewardId = String(rewardId ?? "").trim().toLowerCase();
+  const reward = getRewardById(normalizedRewardId);
   if (!reward) {
     return sendJson(res, 404, { error: "Hadiah tidak ditemukan" });
   }
@@ -211,19 +333,20 @@ export default async function handler(req, res) {
 
   if (!error && data?.[0]) {
     const snapBefore = await getProfileSnapshot(authenticated);
-    const hasEquipped = Boolean(snapBefore.equippedEmblem ?? currentWallet.equippedEmblem);
+    const metaEmblem = authenticated.user?.user_metadata?.equipped_emblem;
+    const hasEquipped = Boolean(metaEmblem ?? snapBefore.equippedEmblem ?? currentWallet.equippedEmblem);
     const shouldAutoEquip = reward.category === "emblem" && !hasEquipped;
     syncExtrasRedemption(authenticated.user, reward, { autoEquip: shouldAutoEquip });
 
+    let remoteSaved = false;
     if (shouldAutoEquip) {
-      await client
-        .from("profiles")
-        .update({ equipped_emblem: reward.id })
-        .eq("id", authenticated.user.id);
+      remoteSaved = await persistEquippedEmblemRemote(authenticated, client, reward.id);
       await req.app?.locals?.syncPlayerRoomsEmblem?.(authenticated.user.id, reward.id);
     }
 
-    const wallet = await buildPersistentWallet(authenticated, client);
+    const wallet = await buildPersistentWallet(authenticated, client, {
+      preserveLocalEmblem: shouldAutoEquip && !remoteSaved,
+    });
     return sendJson(res, 200, {
       message: `${reward.title} berhasil ditukarkan!`,
       reward,
@@ -244,18 +367,22 @@ export default async function handler(req, res) {
     return sendJson(res, 400, { error: result.error });
   }
 
+  let remoteSaved = false;
   if (result.wallet.equippedEmblem) {
-    await client
-      .from("profiles")
-      .update({ equipped_emblem: result.wallet.equippedEmblem })
-      .eq("id", authenticated.user.id);
+    remoteSaved = await persistEquippedEmblemRemote(
+      authenticated,
+      client,
+      result.wallet.equippedEmblem,
+    );
     await req.app?.locals?.syncPlayerRoomsEmblem?.(
       authenticated.user.id,
       result.wallet.equippedEmblem,
     );
   }
 
-  const wallet = await buildPersistentWallet(authenticated, client);
+  const wallet = await buildPersistentWallet(authenticated, client, {
+    preserveLocalEmblem: Boolean(result.wallet.equippedEmblem) && !remoteSaved,
+  });
   return sendJson(res, 200, {
     message: `${reward.title} berhasil ditukarkan!`,
     reward,

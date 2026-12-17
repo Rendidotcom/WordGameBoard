@@ -1,5 +1,5 @@
-import { apiRequest } from "./auth.js?v=8";
-import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=8";
+import { apiRequest } from "./auth.js?v=9";
+import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=9";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);

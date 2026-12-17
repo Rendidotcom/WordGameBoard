@@ -240,3 +240,71 @@ $$;
 revoke all on function public.credit_points(uuid, uuid, text, integer, text, text, text) from public;
 revoke all on function public.credit_points(uuid, uuid, text, integer, text, text, text) from authenticated;
 grant execute on function public.credit_points(uuid, uuid, text, integer, text, text, text) to authenticated;
+
+drop policy if exists "Users can update their profile" on public.profiles;
+create policy "Users can update their profile"
+  on public.profiles for update
+  using ((select auth.uid()) = id)
+  with check ((select auth.uid()) = id);
+
+drop function if exists public.equip_emblem(uuid, text);
+
+create function public.equip_emblem(
+  p_user_id uuid,
+  p_emblem_id text default null
+)
+returns table (
+  equipped_emblem text
+)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_emblem_id text;
+  is_owned integer;
+begin
+  if p_user_id is null or p_user_id <> auth.uid() then
+    raise exception 'Unauthorized';
+  end if;
+
+  if p_emblem_id is null or trim(p_emblem_id) = '' then
+    update public.profiles pr
+    set equipped_emblem = null, updated_at = now()
+    where pr.id = p_user_id;
+
+    return query select null::text;
+    return;
+  end if;
+
+  v_emblem_id := lower(trim(p_emblem_id));
+  if v_emblem_id not in (
+    'emblem-id-sastrawan',
+    'emblem-en-explorer',
+    'emblem-su-pangreka',
+    'emblem-trilingual-maestro'
+  ) then
+    raise exception 'Emblem not found';
+  end if;
+
+  select count(*) into is_owned
+  from public.reward_redemptions rr
+  where rr.user_id = p_user_id and rr.reward_id = v_emblem_id;
+
+  if is_owned = 0 then
+    raise exception 'Emblem not owned';
+  end if;
+
+  update public.profiles pr
+  set equipped_emblem = v_emblem_id, updated_at = now()
+  where pr.id = p_user_id;
+
+  return query select v_emblem_id;
+end;
+$$;
+
+revoke all on function public.equip_emblem(uuid, text) from public;
+revoke all on function public.equip_emblem(uuid, text) from authenticated;
+grant execute on function public.equip_emblem(uuid, text) to authenticated;
+

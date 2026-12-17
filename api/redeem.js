@@ -1,10 +1,12 @@
-import { getRequestUser, getUserClient } from "./_lib/auth.js";
+import { getRequestUser, getUserClient, updateCachedUser } from "./_lib/auth.js";
 import { requireMethod, sendJson } from "./_lib/http.js";
 import { getRewardById } from "./_lib/rewards.js";
 import {
   flushPendingRemoteWrites,
+  getPlayerWallet,
   redeemPlayerReward,
   syncExtrasRedemption,
+  updateRemoteUserMetadata,
 } from "./_lib/supabase.js";
 
 export default async function handler(req, res) {
@@ -17,7 +19,7 @@ export default async function handler(req, res) {
   }
 
   const rewardId =
-    typeof req.body?.rewardId === "string" ? req.body.rewardId.trim() : "";
+    typeof req.body?.rewardId === "string" ? req.body.rewardId.trim().toLowerCase() : "";
   const reward = getRewardById(rewardId);
   if (!reward) {
     return sendJson(res, 400, { error: "Hadiah tidak ditemukan" });
@@ -32,7 +34,27 @@ export default async function handler(req, res) {
     });
 
     if (!error && data?.[0]) {
-      syncExtrasRedemption(authenticated.user, reward);
+      const currentWallet = getPlayerWallet(authenticated.user);
+      const shouldAutoEquip =
+        reward.category === "emblem" &&
+        !authenticated.user?.user_metadata?.equipped_emblem &&
+        !currentWallet.equippedEmblem;
+      syncExtrasRedemption(authenticated.user, reward, { autoEquip: shouldAutoEquip });
+      if (shouldAutoEquip) {
+        await client.rpc("equip_emblem", {
+          p_user_id: authenticated.user.id,
+          p_emblem_id: reward.id,
+        });
+        const metaRes = await updateRemoteUserMetadata(
+          authenticated.accessToken,
+          authenticated.user,
+          { equipped_emblem: reward.id },
+        );
+        if (metaRes?.ok && metaRes.user) {
+          updateCachedUser(authenticated.accessToken, metaRes.user);
+        }
+        await req.app?.locals?.syncPlayerRoomsEmblem?.(authenticated.user.id, reward.id);
+      }
       return sendJson(res, 200, {
         reward: {
           id: data[0].reward_id,
@@ -60,6 +82,21 @@ export default async function handler(req, res) {
     const fallback = redeemPlayerReward(authenticated.user, reward);
     if (!fallback.ok) {
       return sendJson(res, 400, { error: fallback.error });
+    }
+
+    if (fallback.wallet.equippedEmblem) {
+      const metaRes = await updateRemoteUserMetadata(
+        authenticated.accessToken,
+        authenticated.user,
+        { equipped_emblem: fallback.wallet.equippedEmblem },
+      );
+      if (metaRes?.ok && metaRes.user) {
+        updateCachedUser(authenticated.accessToken, metaRes.user);
+      }
+      await req.app?.locals?.syncPlayerRoomsEmblem?.(
+        authenticated.user.id,
+        fallback.wallet.equippedEmblem,
+      );
     }
 
     return sendJson(res, 200, {

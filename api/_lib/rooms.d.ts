@@ -48,6 +48,11 @@ export function finishRoomEarly(
   code: string,
   userId: string,
 ): { ok: boolean; error?: string; room?: RoomRecord };
+export function addRoomChatMessage(
+  code: string,
+  user: RoomUser,
+  rawText: unknown,
+): { ok: boolean; reason?: string; error?: string; room?: RoomRecord; message?: unknown };
 export function setRoomTimeoutBroadcast(
   callback: ((code: string, notice?: unknown) => void) | null,
 ): void;

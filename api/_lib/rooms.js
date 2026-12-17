@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { moderateChatMessage } from "./chatModeration.js";
 import { normalizeLanguage, validateWordInDictionary } from "./dictionaries.js";
 import { LETTER_VALUES } from "./game.js";
 import {
@@ -139,6 +140,8 @@ export function createRoom(
       },
     ],
     moves: [],
+    chatMessages: [],
+    chatRateLimits: new Map(),
     turnIndex: 0,
     turnNumber: 1,
     consecutivePasses: 0,
@@ -711,6 +714,55 @@ export function finishRoomEarly(code, userId) {
   return { ok: true, room };
 }
 
+export function addRoomChatMessage(code, user, rawText) {
+  const room = getRoom(code);
+  if (!room) return { ok: false, error: "Ruang permainan tidak ditemukan" };
+
+  const player = room.players.find((p) => p.id === user.id);
+  if (!player) {
+    return { ok: false, error: "Bergabung ke ruang permainan terlebih dahulu" };
+  }
+
+  const now = Date.now();
+  const recent = (room.chatRateLimits.get(user.id) ?? []).filter((ts) => now - ts < 10_000);
+  const lastTs = recent[recent.length - 1] ?? 0;
+  if (now - lastTs < 650 || recent.length >= 6) {
+    return {
+      ok: false,
+      reason: "rate_limit",
+      error: "Terlalu cepat mengirim pesan. Tunggu sebentar sebelum mengirim lagi.",
+    };
+  }
+
+  const moderated = moderateChatMessage(rawText);
+  if (!moderated.ok) {
+    return {
+      ok: false,
+      reason: moderated.reason,
+      error: moderated.error,
+    };
+  }
+
+  recent.push(now);
+  room.chatRateLimits.set(user.id, recent);
+
+  const message = {
+    id: crypto.randomUUID(),
+    userId: player.id,
+    username: player.username,
+    equippedEmblem: player.equippedEmblem ?? null,
+    text: moderated.text,
+    createdAt: new Date(now).toISOString(),
+  };
+
+  room.chatMessages.push(message);
+  if (room.chatMessages.length > 60) {
+    room.chatMessages = room.chatMessages.slice(-60);
+  }
+
+  return { ok: true, room, message };
+}
+
 export function serializeRoomForUser(room, userId) {
   const boardEntries = [];
   for (const [index, tile] of room.board.entries()) {
@@ -751,6 +803,7 @@ export function serializeRoomForUser(room, userId) {
     })),
     myRack: me ? me.rack.map((t) => ({ ...t })) : [],
     moves: room.moves.slice(0, 100),
+    chatMessages: (room.chatMessages ?? []).slice(-60),
     winnerIds: room.winnerIds,
   };
 }

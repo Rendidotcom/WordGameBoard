@@ -1083,6 +1083,92 @@ export function equipPlayerEmblem(user, rewardId) {
   return { ok: true, equippedEmblem: rewardId };
 }
 
+export function reconcilePlayerAccount(
+  user,
+  { syncMoves = [], syncUnlockedRewardIds = [] } = {},
+  basePoints = null,
+) {
+  getOrCreateFallbackProfile(user);
+  const extras = getOrCreateExtras(user.id);
+  const seenIds = new Set();
+
+  for (const m of mockStore.moves) {
+    if (m?.user_id === user.id && m?.id) seenIds.add(m.id);
+  }
+  for (const m of extras.recentMoves) {
+    if (m?.id) seenIds.add(m.id);
+  }
+
+  let changed = false;
+
+  if (Array.isArray(syncMoves)) {
+    for (const raw of syncMoves.slice(0, 100)) {
+      const id = typeof raw?.id === "string" ? raw.id.trim() : "";
+      if (!id || id.length > 120 || seenIds.has(id)) continue;
+
+      const normalized = normalizeWord(raw?.word);
+      let baseScrabble = 0;
+      try {
+        baseScrabble = calculateScrabblePoints(normalized);
+      } catch {
+        continue;
+      }
+
+      const rawPts = Number(raw?.points);
+      if (!Number.isFinite(rawPts) || rawPts <= 0) continue;
+      // Cap restored points to prevent client tampering (max Scrabble 3x word + letter bonus)
+      const safePoints = Math.min(Math.round(rawPts), baseScrabble * 4);
+      const mode = raw?.mode === "multiplayer" ? "multiplayer" : "solo";
+      const language =
+        typeof raw?.language === "string" && ["id", "en", "su"].includes(raw.language.toLowerCase())
+          ? raw.language.toLowerCase()
+          : "id";
+
+      seenIds.add(id);
+      if (mode === "multiplayer") {
+        extras.bonusPoints += safePoints;
+      } else {
+        extras.fallbackSoloPoints += safePoints;
+      }
+      extras.recentMoves.push({
+        id,
+        user_id: user.id,
+        word: normalized,
+        points: safePoints,
+        language,
+        mode,
+        room_code: typeof raw?.room_code === "string" ? raw.room_code : null,
+        created_at:
+          typeof raw?.created_at === "string" && raw.created_at
+            ? raw.created_at
+            : new Date().toISOString(),
+      });
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(syncUnlockedRewardIds)) {
+    for (const rawId of syncUnlockedRewardIds) {
+      const reward = getRewardById(String(rawId ?? ""));
+      if (!reward) continue;
+      if (extras.unlockedRewards.some((entry) => entry.rewardId === reward.id)) {
+        continue;
+      }
+      extras.unlockedRewards.push({
+        rewardId: reward.id,
+        unlockedAt: new Date().toISOString(),
+      });
+      extras.spentPoints += reward.cost;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    persistToDisk();
+  }
+  return getPlayerWallet(user, basePoints);
+}
+
 export function recordMatchCompletion(userId, won = false) {
   const extras = getOrCreateExtras(userId);
   extras.matchesPlayed += 1;

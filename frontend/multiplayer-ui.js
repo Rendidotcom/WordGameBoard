@@ -1,5 +1,5 @@
-import { apiRequest } from "./auth.js?v=6";
-import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=6";
+import { apiRequest } from "./auth.js?v=7";
+import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=7";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -59,6 +59,12 @@ export function createMultiplayerController({
   let lastExpirySyncAt = 0;
   let wsReqCounter = 0;
   const pendingWsRequests = new Map();
+  let chatMessages = [];
+  const chatMsgIds = new Set();
+  let chatWarningTimer = null;
+  let isSendingChat = false;
+  let lastBoardSig = "";
+  let lastRackSig = "";
 
   const STATUS_RANK = { LOBBY: 0, PLAYING: 1, FINISHED: 2 };
 
@@ -101,6 +107,11 @@ export function createMultiplayerController({
     swapBtn: document.getElementById("mp-swap-tiles"),
     endEarlyBtn: document.getElementById("mp-end-early"),
     moveLog: document.getElementById("mp-move-log"),
+    chatList: document.getElementById("mp-chat-list"),
+    chatWarning: document.getElementById("mp-chat-warning"),
+    chatForm: document.getElementById("mp-chat-form"),
+    chatInput: document.getElementById("mp-chat-input"),
+    chatSendBtn: document.getElementById("mp-chat-send"),
   };
 
   function syncLobbySegmentedControls() {
@@ -173,6 +184,8 @@ export function createMultiplayerController({
       .map((p) => `${p.id}:${p.score}:${p.rackCount}:${p.connected ? 1 : 0}`)
       .join(",");
     const rackSig = (room.myRack ?? []).map((t) => t.letter).join("");
+    const chatCount = room.chatMessages?.length ?? 0;
+    const lastChatId = chatCount ? room.chatMessages[chatCount - 1]?.id ?? "" : "";
     return [
       room.code,
       room.status,
@@ -184,6 +197,8 @@ export function createMultiplayerController({
       room.lastNotice?.at ?? 0,
       rackSig,
       playerSig,
+      chatCount,
+      lastChatId,
     ].join("|");
   }
 
@@ -274,10 +289,10 @@ export function createMultiplayerController({
         socket.close();
       }
 
-      // Poll every 800ms when WS is not healthy, or every ~2.4s as a safety check
+      // Poll every 500ms when WS is not healthy, or every ~1.5s as a safety check
       if (wsHealthy && ticks % 3 !== 0) return;
       await syncRoomNow();
-    }, 800);
+    }, 500);
   }
 
   function connectSocket(code) {
@@ -306,12 +321,15 @@ export function createMultiplayerController({
 
     ws.addEventListener("open", () => {
       lastWsMessageAt = Date.now();
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "ping" }));
+      }
       if (wsPingTimer) clearInterval(wsPingTimer);
       wsPingTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: "ping" }));
         }
-      }, 8_000);
+      }, 6_000);
     });
 
     ws.addEventListener("message", (event) => {
@@ -344,6 +362,12 @@ export function createMultiplayerController({
               `${msg.move.word.toUpperCase()} diterima! +${msg.move.points} poin masuk ke akun pribadimu.`,
               false,
             );
+          }
+          return;
+        }
+        if (msg.type === "chat:message" && msg.message) {
+          if (!msg.code || msg.code === currentRoom?.code) {
+            appendChatMessage(msg.message);
           }
           return;
         }
@@ -479,6 +503,7 @@ export function createMultiplayerController({
     }
 
     currentRoom = room;
+    syncRoomChatMessages(room.chatMessages ?? []);
     lastSyncedRoomSig = getRoomSignature(room);
 
     if (
@@ -608,6 +633,11 @@ export function createMultiplayerController({
     lastNotifiedTurnKey = null;
     warnedUrgentTurnKey = null;
     lastNoticeAtSeen = 0;
+    chatMessages = [];
+    chatMsgIds.clear();
+    lastBoardSig = "";
+    lastRackSig = "";
+    showChatWarning("");
     const url = new URL(window.location.href);
     if (url.searchParams.has("room")) {
       url.searchParams.delete("room");
@@ -616,6 +646,143 @@ export function createMultiplayerController({
     renderRoom();
     refreshOpenRooms();
     onWalletUpdated(null);
+  }
+
+  function showChatWarning(message = "") {
+    if (!els.chatWarning) return;
+    if (chatWarningTimer) {
+      clearTimeout(chatWarningTimer);
+      chatWarningTimer = null;
+    }
+    if (!message) {
+      els.chatWarning.hidden = true;
+      els.chatWarning.textContent = "";
+      return;
+    }
+    els.chatWarning.textContent = message;
+    els.chatWarning.hidden = false;
+    chatWarningTimer = setTimeout(() => {
+      if (els.chatWarning) {
+        els.chatWarning.hidden = true;
+        els.chatWarning.textContent = "";
+      }
+    }, 5000);
+  }
+
+  function syncRoomChatMessages(list) {
+    if (!Array.isArray(list)) return;
+    let added = false;
+    for (const msg of list) {
+      if (!msg?.id || chatMsgIds.has(msg.id)) continue;
+      chatMsgIds.add(msg.id);
+      chatMessages.push(msg);
+      added = true;
+    }
+    if (chatMessages.length > 60) {
+      chatMessages = chatMessages.slice(-60);
+    }
+    if (added && els.chatList) {
+      renderChatMessages();
+    }
+  }
+
+  function appendChatMessage(message) {
+    if (!message?.id || chatMsgIds.has(message.id)) return;
+    chatMsgIds.add(message.id);
+    chatMessages.push(message);
+    if (chatMessages.length > 60) {
+      chatMessages = chatMessages.slice(-60);
+    }
+    if (currentRoom) {
+      currentRoom.chatMessages = [...chatMessages];
+      lastSyncedRoomSig = getRoomSignature(currentRoom);
+    }
+    renderChatMessages();
+  }
+
+  function renderChatMessages() {
+    if (!els.chatList) return;
+    els.chatList.replaceChildren();
+    if (!chatMessages.length) {
+      const empty = document.createElement("li");
+      empty.className = "empty-state";
+      empty.textContent = "Belum ada pesan. Sapa teman bermainmu!";
+      els.chatList.append(empty);
+      return;
+    }
+
+    const me = getProfile();
+    chatMessages.forEach((msg) => {
+      const li = document.createElement("li");
+      li.className = "mp-chat-msg";
+      if (me && msg.userId === me.id) {
+        li.classList.add("is-mine");
+      }
+
+      const head = document.createElement("div");
+      head.className = "mp-chat-head";
+
+      const author = document.createElement("span");
+      author.className = "mp-chat-author";
+      author.textContent = me && msg.userId === me.id
+        ? `${msg.username} (Kamu)`
+        : String(msg.username || "Pemain");
+
+      const time = document.createElement("span");
+      time.className = "mp-chat-time tabular-nums";
+      try {
+        time.textContent = new Date(msg.createdAt).toLocaleTimeString("id-ID", {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      } catch {
+        time.textContent = "";
+      }
+
+      head.append(author, time);
+
+      const body = document.createElement("p");
+      body.className = "mp-chat-text";
+      body.textContent = String(msg.text ?? "");
+
+      li.append(head, body);
+      els.chatList.append(li);
+    });
+
+    els.chatList.scrollTop = els.chatList.scrollHeight;
+  }
+
+  async function sendChatMessage() {
+    if (!currentRoom || isSendingChat || !els.chatInput) return;
+    const text = els.chatInput.value.trim();
+    if (!text) {
+      showChatWarning("Pesan chat tidak boleh kosong.");
+      return;
+    }
+
+    isSendingChat = true;
+    if (els.chatSendBtn) els.chatSendBtn.disabled = true;
+    showChatWarning("");
+    try {
+      const res = await sendRoomCommand(
+        { action: "chat", code: currentRoom.code, text },
+        "chat:send",
+        { text },
+        1800,
+      );
+      els.chatInput.value = "";
+      if (res?.message) {
+        appendChatMessage(res.message);
+      } else if (res?.room) {
+        applyRoomState(res.room);
+      }
+    } catch (error) {
+      showChatWarning(error.message || "Pesan tidak dapat dikirim.");
+    } finally {
+      isSendingChat = false;
+      if (els.chatSendBtn) els.chatSendBtn.disabled = false;
+      els.chatInput?.focus();
+    }
   }
 
   function isMyTurn() {
@@ -887,62 +1054,78 @@ export function createMultiplayerController({
   function renderBoardAndRack() {
     if (!currentRoom || !els.board || !els.rack) return;
     const serverBoard = getServerBoardMap();
-    els.board.replaceChildren();
+    const boardSigParts = [];
+    for (const [idx, tile] of serverBoard.entries()) {
+      boardSigParts.push(`s:${idx}:${tile.letter}`);
+    }
+    for (const [idx, tile] of localPlacements.entries()) {
+      boardSigParts.push(`l:${idx}:${tile.letter}`);
+    }
+    const nextBoardSig = `${currentRoom.code}|${boardSigParts.sort().join(",")}`;
 
-    for (let row = 0; row < BOARD_SIZE; row += 1) {
-      for (let col = 0; col < BOARD_SIZE; col += 1) {
-        const index = row * BOARD_SIZE + col;
-        const serverTile = serverBoard.get(index);
-        const localTile = localPlacements.get(index);
-        const tile = localTile || serverTile;
+    if (nextBoardSig !== lastBoardSig) {
+      lastBoardSig = nextBoardSig;
+      els.board.replaceChildren();
 
-        const square = document.createElement("button");
-        square.type = "button";
-        square.className = "board-square";
-        square.setAttribute("role", "gridcell");
+      for (let row = 0; row < BOARD_SIZE; row += 1) {
+        for (let column = 0; column < BOARD_SIZE; column += 1) {
+          const index = row * BOARD_SIZE + column;
+          const serverTile = serverBoard.get(index);
+          const localTile = localPlacements.get(index);
+          const tile = localTile || serverTile;
 
-        const premium = PREMIUM_SQUARES.get(`${row}-${col}`);
-        if (premium) {
-          square.classList.add(`premium-${premium.toLowerCase()}`);
-          square.textContent = premium;
+          const square = document.createElement("button");
+          square.type = "button";
+          square.className = "board-square";
+          square.setAttribute("role", "gridcell");
+
+          const premium = PREMIUM_SQUARES.get(`${row}-${column}`);
+          if (premium) {
+            square.classList.add(`premium-${premium.toLowerCase()}`);
+            square.textContent = premium;
+          }
+          if (row === CENTER && column === CENTER) {
+            square.classList.add("center-square");
+            square.textContent = "★";
+          }
+
+          if (tile) {
+            square.classList.add("placed-tile");
+            if (localTile) square.classList.add("new-tile");
+            const lSpan = document.createElement("span");
+            lSpan.textContent = tile.letter;
+            const vSmall = document.createElement("small");
+            vSmall.textContent = String(tile.value);
+            square.replaceChildren(lSpan, vSmall);
+          }
+
+          square.addEventListener("click", () => handleBoardClick(index));
+          els.board.append(square);
         }
-        if (row === CENTER && col === CENTER) {
-          square.classList.add("center-square");
-          square.textContent = "★";
-        }
-
-        if (tile) {
-          square.classList.add("placed-tile");
-          if (localTile) square.classList.add("new-tile");
-          const lSpan = document.createElement("span");
-          lSpan.textContent = tile.letter;
-          const vSmall = document.createElement("small");
-          vSmall.textContent = String(tile.value);
-          square.replaceChildren(lSpan, vSmall);
-        }
-
-        square.addEventListener("click", () => handleBoardClick(index));
-        els.board.append(square);
       }
     }
 
-    els.rack.replaceChildren();
-    localRack.forEach((tile, idx) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "rack-tile";
-      btn.classList.toggle("selected", selectedRackIdx === idx);
-      const lSpan = document.createElement("span");
-      lSpan.textContent = tile.letter;
-      const vSmall = document.createElement("small");
-      vSmall.textContent = String(tile.value);
-      btn.append(lSpan, vSmall);
-      btn.addEventListener("click", () => {
-        selectedRackIdx = selectedRackIdx === idx ? null : idx;
-        renderBoardAndRack();
+    const nextRackSig = `${localRack.map((t) => `${t.letter}${t.value}`).join(",")}|${selectedRackIdx ?? -1}`;
+    if (nextRackSig !== lastRackSig) {
+      lastRackSig = nextRackSig;
+      els.rack.replaceChildren();
+      localRack.forEach((tile, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "rack-tile";
+        btn.classList.toggle("selected", selectedRackIdx === idx);
+        const lSpan = document.createElement("span");
+        lSpan.textContent = tile.letter;
+        const vSmall = document.createElement("small");
+        vSmall.textContent = String(tile.value);
+        btn.append(lSpan, vSmall);
+        btn.addEventListener("click", () => {
+          selectedRackIdx = selectedRackIdx === idx ? null : idx;
+          renderBoardAndRack();
+        });
+        els.rack.append(btn);
       });
-      els.rack.append(btn);
-    });
+    }
 
     const myTurn = isMyTurn();
     const boardCard = els.board.closest(".board-card");
@@ -1109,6 +1292,7 @@ export function createMultiplayerController({
     }
 
     renderBoardAndRack();
+    renderChatMessages();
   }
 
   // Event listeners
@@ -1120,6 +1304,11 @@ export function createMultiplayerController({
   els.joinForm?.addEventListener("submit", (e) => {
     e.preventDefault();
     joinRoomByCode(els.joinCodeInput.value);
+  });
+
+  els.chatForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void sendChatMessage();
   });
 
   els.refreshRoomsBtn?.addEventListener("click", refreshOpenRooms);

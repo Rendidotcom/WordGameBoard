@@ -1,6 +1,7 @@
 import { getRequestUser } from "./_lib/auth.js";
 import { requireMethod, sendJson } from "./_lib/http.js";
 import {
+  addRoomChatMessage,
   createRoom,
   finishRoomEarly,
   getSyncedRoom,
@@ -45,7 +46,7 @@ export default async function handler(req, res) {
     return sendJson(res, 401, { error: "Authentication required" });
   }
 
-  const { action = "create", code, maxPlayers, language, placements } = req.body ?? {};
+  const { action = "create", code, maxPlayers, language, placements, text } = req.body ?? {};
 
   if (action === "create") {
     const room = createRoom(authenticated.user, { maxPlayers, language });
@@ -59,7 +60,7 @@ export default async function handler(req, res) {
     if (!result.ok) {
       return sendJson(res, result.status ?? 400, { error: result.error });
     }
-    req.app?.locals?.broadcastRoom?.(result.room.code);
+    await req.app?.locals?.broadcastRoom?.(result.room.code);
     return sendJson(res, 200, {
       room: serializeRoomForUser(result.room, authenticated.user.id),
     });
@@ -70,7 +71,7 @@ export default async function handler(req, res) {
     if (!result.ok) {
       return sendJson(res, result.status ?? 400, { error: result.error });
     }
-    req.app?.locals?.broadcastRoom?.(result.room.code);
+    await req.app?.locals?.broadcastRoom?.(result.room.code);
     return sendJson(res, 200, {
       room: serializeRoomForUser(result.room, authenticated.user.id),
     });
@@ -86,7 +87,7 @@ export default async function handler(req, res) {
     if (!result.ok) {
       return sendJson(res, 400, { error: result.error });
     }
-    req.app?.locals?.broadcastRoom?.(result.room.code, result.move);
+    await req.app?.locals?.broadcastRoom?.(result.room.code, result.move);
     return sendJson(res, 200, {
       room: serializeRoomForUser(result.room, authenticated.user.id),
       move: result.move,
@@ -100,7 +101,7 @@ export default async function handler(req, res) {
     if (!result.ok) {
       return sendJson(res, 400, { error: result.error });
     }
-    req.app?.locals?.broadcastRoom?.(result.room.code);
+    await req.app?.locals?.broadcastRoom?.(result.room.code);
     return sendJson(res, 200, {
       room: serializeRoomForUser(result.room, authenticated.user.id),
     });
@@ -111,7 +112,7 @@ export default async function handler(req, res) {
     if (!result.ok) {
       return sendJson(res, 400, { error: result.error });
     }
-    req.app?.locals?.broadcastRoom?.(result.room.code);
+    await req.app?.locals?.broadcastRoom?.(result.room.code);
     return sendJson(res, 200, {
       room: serializeRoomForUser(result.room, authenticated.user.id),
     });
@@ -122,9 +123,21 @@ export default async function handler(req, res) {
     if (!result.ok) {
       return sendJson(res, 400, { error: result.error });
     }
-    req.app?.locals?.broadcastRoom?.(result.room.code);
+    await req.app?.locals?.broadcastRoom?.(result.room.code);
     return sendJson(res, 200, {
       room: serializeRoomForUser(result.room, authenticated.user.id),
+    });
+  }
+
+  if (action === "chat") {
+    const result = addRoomChatMessage(code, authenticated.user, text);
+    if (!result.ok) {
+      return sendJson(res, 400, { error: result.error, reason: result.reason });
+    }
+    await req.app?.locals?.broadcastChatMessage?.(result.room.code, result.message);
+    return sendJson(res, 200, {
+      room: serializeRoomForUser(result.room, authenticated.user.id),
+      message: result.message,
     });
   }
 

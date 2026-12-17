@@ -1,4 +1,8 @@
+import { createRequire } from "node:module";
 import { normalizeWord } from "./game.js";
+
+const require = createRequire(import.meta.url);
+const RAW_ENGLISH_WORDS = require("an-array-of-english-words");
 
 export const SUPPORTED_LANGUAGES = Object.freeze({
   en: { code: "en", label: "Bahasa Inggris" },
@@ -59,17 +63,138 @@ const SUNDANESE_WORDS = new Set(
     "ubar ubeng ucap ucing udag udar udud ugem uir ujang ujar uji ujung ukir ukur ulah ulam ulang ular ulat ulem ulin ulur umah umang umat umbul umur umum undang unggah unggal unggul ungkara ungsi unjal unjur untung untut unyeng upama upami upas upaya upih urang urat urip urus urutan usaha usap usik usir usum usul utama utang utara utawi utek utuh utus uyah " +
     "wadah waduk wae wagel wah wahyu wajar wajib wakil waktu walagri walang waler walon waluya wana wanci wandu wangi wangkit wangkong wangsa wangun wani wanita wanoh wanti waras warga wari waris warna waro wartos warung wasit waspada wasuh watak wates watir watu wau wawar wawuh wayah wayang wedak weduk wegah welas wenang wengi werit wetan wewengkon wiati wibawa widang widi wijaksana wilayah wilujeng windu wios wirang wirasaba wisma wit wiwitan wong wudu wujud wulan wungkul wuwung " +
     "yah yakin yaktos yatim yayasan yen yuga yuswa zakat zaman ah ba bae beh boa da deh duh eh euy geus hade hih ih iya jeung ka keur ku mah ma mang na neng nu nya oh ok oke pa pek rek sok tah teh teu ti tuh uh weh yeuh " +
-    "akar anjing apa artos beunghar biru bogoh buuk caket cau cekel dalapan deukeut diajar diuk eleh ema embe enteh gajah gelap genep gering getih getol handap henteu hideung jandela jero kai kedul kejo koneng kopi kueh kulem kulit kuda lanceuk laut lembur leutik liwat luar masihan mega miceun milari miskin motong muka nagara narik naros ngabantuan ngadangu ngadorong ngajawab ngajual ngangkat ngantosan ngumbah nguping ningali nutup nyaah nyimpen nyokot panjang panto ramo roti sate sato seuneu sieun sono taneuh tempe tiasa tiis walungan wangsul"
+    "akar anjing apa artos beunghar biru bogoh buuk caket cau cekel dalapan deukeut diajar diuk eleh ema embe enteh gajah gelap genep gering getih getol handap henteu hideung jandela jero kai kedul kejo koneng kopi kueh kulem kulit kuda lanceuk laut lembur leutik liwat luar masihan mega miceun milari miskin motong muka nagara narik naros ngabantuan ngadangu ngadorong ngajawab ngajual ngangkat ngantosan ngumbah nguping ningali nutup nyaah nyimpen nyokot panjang panto ramo roti sate sato seuneu sieun sono taneuh tempe tiasa tiis walungan wangsul " +
+    "abong adean akang aluskeun ambeuan anggoan anjeunna anteurkeun aosan asakan asihan asupkeun atawa bageuran bagikeun baledogan balikan bandungan bantosan barudakna baturan beberesih bejaan belaan berean beubeureuh biwirna bodasan bogaan buahan budakna bukaan bulanan bumbuan bungahan buruanana " +
+    "caangan cabakan cageurkeun caketkeun calikan candakan caritaan catetan ceurian cicilan cocokan cokotan colokan " +
+    "daekan dagangan daharan damelan dangukeun daratan datangan deukeutan diajarna didamel didahar didieu diitung dijelaskeun dijieun dikintun dikirim dilaksanakeun dilebetkeun diluluguan dimimitian dinaekkeun dingaranan diombe dipasihan dipatuhkeun dipenta dipiceun dipigawe dipikanyaah dipikaresep dipilarian dipintonkeun dipisahkeun diputerkeun disada disimpen disuguhan ditampi ditanya ditaros diteangan ditempo dititipkeun ditulungan ditulis diudag diulinan diurus " +
+    "elingan emutan endahan enggalan eusian " +
+    "gancangan gantian garapan gawean gedéan geulisan girangan gorengen gotongan gulungkeun " +
+    "hampuraeun handapan hareupan haturan hayangan hejoan hirupan hudangkeun " +
+    "imahan ingetan inuman irungan itungan " +
+    "jagaan jajanan jalanan jalmana jangjian jauhkeun jeroan " +
+    "kaayaan kabagjaan kabeh kabudayaan kacekel kacintaan kadaharan kadangu kadatangan kadeudeuh kaendahan kagunganana kahadean kahareup kahayang kahirupan kaimpian kajadian kajuaraan kakurangan kalakuan kaleresan kaluarna kamajuan kamakmuran kamarianna kamerdikaan kampunganana kanaékan kanyaho kanyataan kaolahan kapanggih kapercayaan kaperluan kapinteran kaputusan karajaan karamean karasa karesep karugian kasabaran kasadaran kasalahan kasehatan kasempetan kasepna kaseratan kasuksesan kasulitan kasundaan katampi katangtuan katelah katempo katresna kaulinan kaunggulan kawajiban kawani kawas kawentar kawilang kawitna kayakinan kecepelan kedahna kekembangan keliran kembangan kempelan kengingna kesangan keukeuhan kintunan kirangan kiriman kolotan konengan kopian korsian kotana kuatan kuduna kumbahan kumpulkeun kuningan kupingan kurangan kuringan " +
+    "ladaanan laguan lainna lajengan lakuan lalian lamunan langitan langkungan laukan lawangan layangan lebaran lebetan lempangan leungeunan leungitan leuweungan leuwihan lilana lobaan luhuran lumpatan luncatan " +
+    "macaan maculan maduan maenan mahalan majengan majuan maleman malesan malingan mandian manggihan manukan masakan matakan mawaan mayaran mejaan melian mendakan mengbalan meongan merean meseran meulian meunangan miluan mimitian minantuan mingguan minyakna mirahan mugia mulihan mulungan muragan murahan musuhan " +
+    "naekan nambahan nanyaan nedaan nempoan nengan neangan ngabaca ngabadamian ngabagi ngabales ngabangun ngabantuan ngabarungsinang ngabebaskeun ngabela ngabenerkeun ngaberesihan ngabibita ngabogaan ngabohong ngabuka ngabuktikeun ngaburu ngabutuhkeun ngacicingkeun ngadaekkeun ngadamelan ngadangukeun ngadatangan ngadegkeun ngadidik ngadiskusikeun ngadoa ngadorongkeun ngadukung ngagambar ngagampangkeun ngaganti ngageroan ngageuliskeun ngagoreng ngaguar ngagunakeun ngahadiran ngahargaan ngaharepkeun ngahaturkeun ngahiji ngahontal ngahurungkeun ngajaga ngajakkeun ngajalanan ngajamin ngajarkeun ngajauhan ngajawabkeun ngajelaskeun ngajualan ngajungjung ngakibatkeun ngakuatkeun ngalaksanakeun ngalamunkeun ngalangkungan ngalawan ngalebetkeun ngalemeskeun ngalengkepan ngaleueutkeun ngaleungitkeun ngalibatkeun ngalieurkeun ngalilipur ngalobaan ngaluhurkeun ngaluluskeun ngalumpatkeun ngamalkeun ngamankeun ngamimitian ngamumulekeun nganaekkeun ngancurkeun ngandelkeun ngandung ngangge nganggo nganggap nganggur ngangkatkeun ngantosanana nganyahokeun ngaoskeun ngapalkeun ngaracik ngarageman ngarah ngaraksa ngaramalkeun ngaramekeun ngarancang ngarandapan ngarang ngaranna ngarasaakeun ngarawat ngarengsekeun ngarepkeun ngarobah ngarojong ngaruksak ngarumasakeun ngarusakkeun ngasah ngasakan ngasuh ngasupkeun ngaturkeun ngawajiban ngawakilan ngawalonan ngawangkong ngawarah ngawartosan ngawaskeun ngawitanana ngayakeun ngayugikeun ngeunaan ngeunahan ngibing ngical ngigelkeun ngiji ngiluan ngimpen nginjeum ngintun nginuman ngirimkeun ngitungkeun ngobrolkeun ngojayan ngolah ngolok ngomongkeun ngoraan ngorbankeun ngubaran ngudag ngukur ngulangkeun ngulinan ngulurkeun ngumbahan ngumpulkeun ngundakkeun ngungkulan ngupingkeun ngurangan nguruskeun ngusahakeun ngutamakeun " +
+    "niatan nincak ningalan nuliskeun numpakan nyabak nyarioskeun nyawangkeun nyayagikeun nyebat nyebarkeun nyekel nyeriheun nyieunan nyimpenan nyindiran nyobaan nyocokan nyokotan nyondongkeun nyuhunkeun nyumputkeun " +
+    "obahan obatan oboran obrolan olahan olokan ombakan omongan oncoman ongkosan oyagan " +
+    "paehan paitan pajegan pakean paksaan paluan pamanan panasan pancenan panggihan pangalaman pangampura panganggo pangarti pangaturan pangbagea pangbudaya pangeran pangharepan panghormat pangeling pangemut pangeusi panggalih panginten pangkalan panglima pangling pangpangna pangrasa pangreka pangrojong pangsaena pangsit pangulinan pangurus pangwangunan panitia panonan pantesan pantunan papahan papatah papayungan pariksaen pasaran pasihan pasini pasrahkeun pastikeun patalian patokan patungan pauran payunan pedahan pedesan pegatan pelakan pendakan pengkeran penuhan peuyeuman peutingan piceunan pikiran pilarieun pilihan pindahan pinggiran pinteran pintonan pipian piringan pisanan pitulungan poean poekan pohoan pondokan potongan poyanan pujian pukulan pulangan pulihan puncakan pundakan pundungan punggawan punkeran puntenan pupuhan pupusan purunan pusakaan puseuran putran putusan " +
+    "rabian racikan ragaan rahayuan rajinan raksukanana ramana rambutan ramean rampesan rampungan rancaen rantaian raosan rapatan rapihan rasaan rataan ratuan rawuhan rayatan rayian rebongan rekaan rencangan rengsean resepan resikan reueusan reugreugan reungeuan riangan ributan riweuhan robahan rodaan rokoan rombakan rondaan rorompokan ruangan rugian rukunan rumasaan rumputan rundingan rupaan rusakan rusuhan " +
+    "sabaran sadayana saderekna sadulurna saena saestuna sagalana sagaraan sahana sahuran sajakan sakalina sakapeungna sakolana salahan salakina salaman salempangan salirana saluaran saluyuan samakan sambelan sambungan samemehna samiana sampeanana sandalan sanggupan sangkaan sanguan santrian saosan sapatuan sapedahan sapertosna sapoena sapuluhna sarareaan sarena sarengan saruana sarungan sasakan sasihan satiana satujuan saungan sauran sawahan sawiosna sawungan sayagian sayangan sayuran sebatan sebelan sebutan sedengan sedihan seepan segeran sejanna sejenan sekedapan selapan selesaan selotan semahan sembahan sempitan semuan senangan sendokan sengitan sepaan sepuhan seratan serbaan seringan sesaan sesahan setian seueuran seuhahan seukeutan seungitan seupanan seurina seuseuhan siangan siapan sibukan sidikan sigaan sikepan sikuan silihan silokaan simpenan sindangan singgetan singkuran sinjangan sirahan siraman sireuman sirikan sirnaan sisian siswaan sitaan sobatan soekan sogokan solatan solehan somahan sontenan soraan soranganan sorean sorotan sowanan sucian suganan sugihan suhunan sukaan sukmaan sukuan sulitan suluhan sulukan sumberan sumpingan sumuran sunatan sundaanna sungutan supiran suratan surgaan surtian susahan susuan susukan susulan susunan " +
+    "taatan tabuhan tadien taekan tahanan tahuan tahunan tajongan takiran taktakan talagaan talatahan talian talukan tamanan tambaan tambahan tambihan tampaan tampanan tampian tampikan tamuan tanahan tandaan tandingan tandukan tanggaan tanggelan tangkalan tangkepan tangtuan tanian tanyaan tapakan tapian tarajangan tarangan tarikan tarimaan taringan tarosan tataan tatanggaan tataran tatihan tatuan taunan tawaran tawisan teangan tebihan tedaan tegesan teguhan tekadan tekenan tekoan telatan teluhan telukan tembagaan tembakan tembangan tembokan tempasan tempatan tempoan temuan tenagaan tenangan tendaan tengahan tenggeran tengtreman tentaraan tentreman tentuan tepaan tepakan tepangan tepian teposan tepungan terasan terangan teriakan terimaan ternakan terusan tetean tetepan tetelaan teunggeulan tiangan tibaan tilasan tilikan timahan timangan timbelan timbulan timuran tindakan tingalan tingalian tinggalan tinggian tingkahan tintaan tipisan tipuan tirisan tiruan titahan titipan tiupan tobatan tokoan tolakan tomatan tonggohan tonggongan tontonan topian torekan torenan totoan tuangan tuanan tubuhan tuduhan tugaran tugasan tuhanan tujuan tujuhan tukangan tukeureun tulangan tulisan tulungan tumbakan tumbuhan tumpakan tumpangan tumpengan tumutan tundaan tunduheun tundukan tunggalan tungguan tunggulan tungtungan tunjukan tuntunan tuntutan turunan turutan tutupan tuuran " +
+    "ubaran ubengan ucapan ucingan udagan udaran ududan ugemkeun uiran ujangan ujaran ujian ujungan ukiran ukuran ulahan ulaman ulangan ularan ulatan uleman ulinan uluran umahan umangan umatan umbulan umuran umuman undangan unggahan unggalan unggulan ungkaraan ungsian unjalan unjuran untungan untutan upamaan upamian upayan urangan uratan uripan urusan urutan usahaan usapan usikan usiran usuman usulan utamaan utangan utaraan utekan utuhan utusan uyahan " +
+    "wadahan wadukan wagelan wajaran wajiban wakilan waktuan walagrian waleran walonan waluyaan wancian wangian wangkitan wangkongan wangsan wangunan wanian wanitaan wanoheun wantian warasan wargaan warian warisan warnaan waroan wartosan warungan wasitan waspadan wasuhan watakan watesan watiran watuan wawaran wawuhan wayahan wayangan wedakan wedukan wegahan welasan wenangan wengian wetanan wibawaan widangan widian wilayahna wilujengan winduan wiosea wirangan wismaan wiwitan wuduan wujudan wulanan wungkulan wuwungan yakinkeun yatiman yayasanana yugaan yuswaan zakatan zamanna " +
+    "sumanget gumbira hudang ibak pangajen pangreka sisindiran"
   ).split(/\s+/).filter(Boolean),
 );
 
 const ENGLISH_FALLBACK_WORDS = new Set(
   (
-    "able about above across act add after again against age ago air all almost alone along already also although always am among an and animal another answer any anyone anything appear are area arm around arrive art as ask at away back bad bag ball bank base be bear beat beautiful became because become bed been before began begin behind believe below best better between big bird bit black blood blue board boat body bone book born both bottom box boy break bring brother brought brown build built burn business busy but buy by call came can cannot car card care carry case cat catch cause center century certain chair chance change check child children choice choose church circle city claim class clean clear climb close clothes cloud cold color come common company compare complete condition consider contain continue control cook cool copy corner cost could count country course cover create cross crowd cry cup cut dark data daughter day dead deal dear death decide deep degree describe desert design desire detail determine develop did die differ different difficult direct discover discuss distance divide do doctor does dog dollar done door double down draw dream dress drink drive drop dry due during each ear early earth east easy eat edge effect effort egg eight either else empty end enemy energy engine enjoy enough enter entire equal especially even evening ever every everyone everything exact example except excite exercise expect experience explain express eye face fact fail fair fall family famous far farm fast fat father favor fear feed feel feet fell felt few field fight figure fill film final find fine finger finish fire firm first fish fit five fix flat floor flow flower fly follow food foot for force foreign forest forget form former forth forward found four free fresh friend from front fruit full fun future game garden gas gather gave general gentle get girl give glad glass go god gold gone good got govern government grand grass gray great green grew ground group grow guess guide gun had hair half hall hand handle hang happen happy hard has hat have he head hear heard heart heat heavy held help her here high hill him himself his history hit hold hole home hope horse hot hotel hour house how however huge human hundred hung hunt hurry hurt husband i ice idea if ill imagine immediate important improve in include indeed industry inform inside instead interest into introduce invent invite iron is island it its itself job join joy judge jump just keep kept key kick kid kill kind king kitchen knee knew know knowledge known lack lady laid lake land language large last late laugh law lay lead learn least leave led left leg length less let letter level lie life lift light like likely limit line lip list listen little live load local lock log long look lord lose loss lost lot loud love low machine made magic main major make man manage manner many map mark market marry mass master match material matter may maybe me meal mean measure meat meet member memory men mention message metal method middle might mile milk million mind mine minute miss mix model modern moment money month moon more morning most mother motion mountain mouth move much music must my myself name narrow nation natural nature near necessary neck need neighbor neither never new news next nice night nine no nobody noise none nor north nose not note nothing notice noun now number numeral object observe obtain ocean of off offer office often oh oil old on once one only onto open operate opinion opposite or order ordinary organ original other otherwise ought our out outside over own page paid pain paint pair pale pan paper parent park part particular party pass past path pattern pay peace pen pencil people per percent perfect perhaps period person pick picture piece pig pile pin pine pink pipe place plain plan plane planet plant plastic plate play please plenty pocket poem point pole police policy polish poor popular population port position possible post pot pound pour powder power practice prepare present president press pressure pretty prevent price pride print private prize probable problem proceed process produce product profit program progress project promise proper protect prove provide public pull pump punish pure purpose push put puzzle quality quarter queen question quick quiet quite race radio rail rain raise ran range rapid rate rather reach react read ready real realize reason receive recent recognize record red reduce refer reflect region regular relation relative relax release remain remember remove repair repeat replace reply report represent require research reserve resist resolve respect rest result return reveal review reward rice rich ride right ring rise river road rock role roll roof room root rope rose rough round route row royal rub rubber rule run rush sad safe said sail salt same sand sang sat save saw say scale scare scene school science score scratch screen sea search season seat second secret section see seed seem seen select self sell send sense sent sentence separate serve service set settle seven several shade shadow shake shall shape share sharp she sheet shelf shell shine ship shirt shock shoe shoot shop shore short shot should shoulder shout show shut sick side sight sign signal silent silk silver similar simple since sing single sink sister sit site six size skill skin sky sleep slide slight slip slow small smell smile smoke smooth snow so soap social society soft soil soldier solid solve some somebody someone something sometimes somewhere son song soon sorry sort soul sound south space speak special speech speed spell spend spent spoke spoon sport spot spread spring square stage stand star start state station stay stead steady steam steel step stick stiff still stock stomach stone stood stop store storm story straight strange straw stream street strength stretch strike string strong struck structure struggle stuck student study stuff stupid style subject substance succeed success such sudden suffer sugar suggest suit summer sun supply support suppose sure surface surprise surround suspect sweet swim swing switch symbol system table tail take tale talk tall tank tap tape target task taste taught tax tea teach team tear teeth tell ten tend term terrible test than thank that the that the their them themselves then theory there therefore these they thick thin thing think third this those though thought thousand thread threat three threw throat through throw thumb thus ticket tide tie tight till time tin tiny tip tire title to today toe together told tomorrow tone tongue tonight too took tool top topic total touch tough tour toward tower town toy track trade train travel treat tree trend trial trick tried trim trip trouble truck true trust truth try tube tune turn twelve twenty twice twin two type typical ugly unable uncle under understand unit unite universe unless until up upon upper upset urban urge us use usual valley value variety various vast vegetable vehicle verb very vessel victory view village visit voice volume vote vowel wait wake walk wall want war warm warn wash waste watch water wave way we weak wealth wear weather week weigh weight welcome well went were west wet what whatever wheel when whenever where whether which while whip whisper white who whole whom whose why wide wife wild will win wind window wine wing winter wire wise wish with within without woman women won wonder wood wooden wool word wore work world worm worry worse worst worth would wound wrap write written wrong wrote yard year yellow yes yesterday yet you young your yourself youth zero zone zoo"
-  ).split(/\s+/).filter(Boolean).concat(["ah","aw","ax","eh","ex","ha","hi","ho","ma","oh","ok","ow","ox","pa","uh","um","ya","ye","yo"]),
+    "able about above across act add after again against age ago air all almost alone along already also although always am among an and animal another answer any anyone anything appear are area arm around arrive art as ask at away back bad bag ball bank base be bear beat beautiful became because become bed been before began begin behind believe below best better between big bird bit black blood blue board boat body bone book born both bottom box boy break bring brother brought brown build built burn business busy but buy by call came can cannot car card care carry case cat catch cause center century certain chair chance change check child children choice choose church circle city claim class clean clear climb close clothes cloud cold color come common company compare complete condition consider contain continue control cook cool copy corner cost could count country course cover create cross crowd cry cup cut dark data daughter day dead deal dear death decide deep degree describe desert design desire detail determine develop did die differ different difficult direct discover discuss distance divide do doctor does dog dollar done door double down draw dream dress drink drive drop dry due during each ear early earth east easy eat edge effect effort egg eight either else empty end enemy energy engine enjoy enough enter entire equal especially even evening ever every everyone everything exact example except excite exercise expect experience explain express eye face fact fail fair fall family famous far farm fast fat father favor fear feed feel feet fell felt few field fight figure fill film final find fine finger finish fire firm first fish fit five fix flat floor flow flower fly follow food foot for force foreign forest forget form former forth forward found four free fresh friend from front fruit full fun future game garden gas gather gave general gentle get girl give glad glass go god gold gone good got govern government grand grass gray great green grew ground group grow guess guide gun had hair half hall hand handle hang happen happy hard has hat have he head hear heard heart heat heavy held help her here high hill him himself his history hit hold hole home hope horse hot hotel hour house how however huge human hundred hung hunt hurry hurt husband i ice idea if ill imagine immediate important improve in include indeed industry inform inside instead interest into introduce invent invite iron is island it its itself job join joy judge jump just keep kept key kick kid kill kind king kitchen knee knew know knowledge known lack lady laid lake land language large last late laugh law lay lead learn least leave led left leg length less let letter level lie life lift light like likely limit line lip list listen little live load local lock log long look lord lose loss lost lot loud love low machine made magic main major make man manage manner many map mark market marry mass master match material matter may maybe me meal mean measure meat meet member memory men mention message metal method middle might mile milk million mind mine minute miss mix model modern moment money month moon more morning most mother motion mountain mouth move much music must my myself name narrow nation natural nature near necessary neck need neighbor neither never new news next nice night nine no nobody noise none nor north nose not note nothing notice noun now number numeral object observe obtain ocean of off offer office often oh oil old on once one only onto open operate opinion opposite or order ordinary organ original other otherwise ought our out outside over own page paid pain paint pair pale pan paper parent park part particular party pass past path pattern pay peace pen pencil people per percent perfect perhaps period person pick picture piece pig pile pin pine pink pipe place plain plan plane planet plant plastic plate play please plenty pocket poem point pole police policy polish poor popular population port position possible post pot pound pour powder power practice prepare present president press pressure pretty prevent price pride print private prize probable problem proceed process produce product profit program progress project promise proper protect prove provide public pull pump punish pure purpose push put puzzle quality quarter queen question quick quiet quite race radio rail rain raise ran range rapid rate rather reach react read ready real realize reason receive recent recognize record red reduce refer reflect region regular relation relative relax release remain remember remove repair repeat replace reply report represent require research reserve resist resolve respect rest result return reveal review reward rice rich ride right ring rise river road rock role roll roof room root rope rose rough round route row royal rub rubber rule run rush sad safe said sail salt same sand sang sat save saw say scale scare scene school science score scratch screen sea search season seat second secret section see seed seem seen select self sell send sense sent sentence separate serve service set settle seven several shade shadow shake shall shape share sharp she sheet shelf shell shine ship shirt shock shoe shoot shop shore short shot should shoulder shout show shut sick side sight sign signal silent silk silver similar simple since sing single sink sister sit site six size skill skin sky sleep slide slight slip slow small smell smile smoke smooth snow so soap social society soft soil soldier solid solve some somebody someone something sometimes somewhere son song soon sorry sort soul sound south space speak special speech speed spell spend spent spoke spoon sport spot spread spring square stage stand star start state station stay stead steady steam steel step stick stiff still stock stomach stone stood stop store storm story straight strange straw stream street strength stretch strike string strong struck structure struggle stuck student study stuff stupid style subject substance succeed success such sudden suffer sugar suggest suit summer sun supply support suppose sure surface surprise surround suspect sweet swim swing switch symbol system table tail take tale talk tall tank tap tape target task taste taught tax tea teach team tear teeth tell ten tend term terrible test than thank that the that the their them themselves then theory there therefore these they thick thin thing think third this those though thought thousand thread threat three threw throat through throw thumb thus ticket tide tie tight till time tin tiny tip tire title to today toe together told tomorrow tone tongue tonight too took tool top topic total touch tough tour toward tower town toy track trade train travel treat tree trend trial trick tried trim trip trouble truck true trust truth try tube tune turn twelve twenty twice twin two type typical ugly unable uncle under understand unit unite universe unless until up upon upper upset urban urge us use usual valley value variety various vast vegetable vehicle verb very vessel victory view village visit voice volume vote vowel wait wake walk wall want war warm warn wash waste watch water wave way we weak wealth wear weather week weigh weight welcome well went were west wet what whatever wheel when whenever where whether which while whip whisper white who whole whom whose why wide wife wild will win wind window wine wing winter wire wise wish with within without woman women won wonder wood wooden wool word wore work world worm worry worse worst worth would wound wrap write written wrong wrote yard year yellow yes yesterday yet you young your yourself youth zero zone zoo " +
+    "aa ab ad ae ag ah ai al am an ar as at aw ax ay ba be bi bo by da de do ed ef eh el em en er es et ex fa fe gi go ha he hi hm ho id if in is it jo ka ki la li lo ma me mi mm mo mu my na ne no nu od oe of oh oi ok om on op or os ow ox oy pa pe pi po qi re sh si so ta ti to uh um un up us ut we wo xi xu ya ye yo za"
+  ).split(/\s+/).filter(Boolean),
 );
 
-const ENGLISH_API_CACHE = new Map();
+const ENGLISH_WORDS = new Set(RAW_ENGLISH_WORDS);
+for (const w of ENGLISH_FALLBACK_WORDS) {
+  ENGLISH_WORDS.add(w);
+}
+
+const INDONESIAN_EXTRA_WORDS = [
+  "bacakan", "bermain", "berlari", "bersama", "belajar", "berangkat", "berbicara", "berhasil",
+  "berkarya", "berteman", "berjuang", "buatkan", "bukuku", "bukumu", "bukunya", "cerdas",
+  "gembira", "hebatan", "hobi", "jalanan", "juara", "katanya", "keluarga", "kemarin",
+  "keren", "kirimkan", "komputer", "makanan", "mantap", "membaca", "membantu", "memberi",
+  "membuat", "memilih", "memulai", "menang", "mencari", "mendengar", "mengajar", "mengerti",
+  "mengirim", "menulis", "menyayangi", "minuman", "nanti", "pagi", "pelajar", "pembaca",
+  "pembeli", "penulis", "penjual", "permainan", "pintar", "rumahan", "sahabat", "sekarang",
+  "sekolahku", "selamat", "senang", "sukses", "temanmu", "tulisan",
+];
+for (const w of INDONESIAN_EXTRA_WORDS) {
+  INDONESIAN_WORDS.add(w);
+}
+
+function hasValidIndonesianAffixRoot(word) {
+  if (word.length < 4) return false;
+  const candidates = new Set();
+
+  // Strip enclitics / common suffixes first
+  const suffixes = ["nya", "lah", "kah", "pun", "ku", "mu", "kan", "an", "i"];
+  const stemsToCheck = [word];
+  for (const suf of suffixes) {
+    if (word.length > suf.length + 2 && word.endsWith(suf)) {
+      stemsToCheck.push(word.slice(0, -suf.length));
+    }
+  }
+
+  for (const stem of stemsToCheck) {
+    if (stem.length >= 3 && INDONESIAN_WORDS.has(stem)) return true;
+    // Prefixes: di-, ke-, se-, ber-, ter-, per-, pe-, me-, mem-, men-, meng-, meny-
+    if (stem.length > 5 && stem.startsWith("ke") && stem.endsWith("an")) {
+      candidates.add(stem.slice(2, -2));
+    }
+    if (stem.length > 5 && (stem.startsWith("pe") || stem.startsWith("per")) && stem.endsWith("an")) {
+      candidates.add(stem.slice(2, -2));
+      if (stem.startsWith("per")) candidates.add(stem.slice(3, -2));
+    }
+    for (const pref of ["di", "ke", "se", "ber", "be", "ter", "te", "per", "pe"]) {
+      if (stem.length >= pref.length + 3 && stem.startsWith(pref)) {
+        candidates.add(stem.slice(pref.length));
+      }
+    }
+    if (stem.length >= 6 && stem.startsWith("meng")) {
+      const rest = stem.slice(4);
+      candidates.add(rest);
+      candidates.add(`k${rest}`);
+    }
+    if (stem.length >= 6 && stem.startsWith("meny")) {
+      const rest = stem.slice(4);
+      candidates.add(`s${rest}`);
+    }
+    if (stem.length >= 5 && stem.startsWith("men")) {
+      const rest = stem.slice(3);
+      candidates.add(rest);
+      candidates.add(`t${rest}`);
+    }
+    if (stem.length >= 5 && stem.startsWith("mem")) {
+      const rest = stem.slice(3);
+      candidates.add(rest);
+      candidates.add(`p${rest}`);
+    }
+    if (stem.length >= 4 && stem.startsWith("me")) {
+      candidates.add(stem.slice(2));
+    }
+  }
+
+  for (const cand of candidates) {
+    if (cand.length >= 3 && INDONESIAN_WORDS.has(cand)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasValidSundaneseAffixRoot(word) {
+  if (word.length < 4) return false;
+  const stems = [word];
+  for (const suf of ["keun", "eun", "na", "an"]) {
+    if (word.length >= suf.length + 3 && word.endsWith(suf)) {
+      stems.push(word.slice(0, -suf.length));
+    }
+  }
+  for (const stem of stems) {
+    if (stem.length >= 3 && SUNDANESE_WORDS.has(stem)) return true;
+    for (const pref of ["di", "ka", "sa", "nga", "nge", "ng", "nya", "ny"]) {
+      if (stem.length >= pref.length + 3 && stem.startsWith(pref)) {
+        const rest = stem.slice(pref.length);
+        if (SUNDANESE_WORDS.has(rest)) return true;
+        if (pref === "ny" && SUNDANESE_WORDS.has(`s${rest}`)) return true;
+        if (pref === "ng" && SUNDANESE_WORDS.has(`k${rest}`)) return true;
+      }
+    }
+  }
+  return false;
+}
 
 export function normalizeLanguage(language) {
   const code = typeof language === "string" ? language.trim().toLowerCase() : "en";
@@ -81,7 +206,7 @@ export async function validateWordInDictionary(word, language = "en") {
   const lang = normalizeLanguage(language);
 
   if (lang === "id") {
-    if (INDONESIAN_WORDS.has(normalized)) {
+    if (INDONESIAN_WORDS.has(normalized) || hasValidIndonesianAffixRoot(normalized)) {
       return { valid: true, language: lang };
     }
     return {
@@ -92,7 +217,7 @@ export async function validateWordInDictionary(word, language = "en") {
   }
 
   if (lang === "su") {
-    if (SUNDANESE_WORDS.has(normalized)) {
+    if (SUNDANESE_WORDS.has(normalized) || hasValidSundaneseAffixRoot(normalized)) {
       return { valid: true, language: lang };
     }
     return {
@@ -103,40 +228,14 @@ export async function validateWordInDictionary(word, language = "en") {
   }
 
   if (lang === "en") {
-    if (ENGLISH_FALLBACK_WORDS.has(normalized)) {
+    if (ENGLISH_WORDS.has(normalized)) {
       return { valid: true, language: lang };
     }
-    const cached = ENGLISH_API_CACHE.get(normalized);
-    if (cached !== undefined) {
-      return cached
-        ? { valid: true, language: lang }
-        : {
-            valid: false,
-            language: lang,
-            error: "That word is not in the English dictionary",
-          };
-    }
-    // Check live dictionary API for broader English vocabulary with fast timeout
-    try {
-      const response = await fetch(
-        `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(normalized)}`,
-        { signal: AbortSignal.timeout(2000) },
-      );
-      if (response.ok) {
-        ENGLISH_API_CACHE.set(normalized, true);
-        return { valid: true, language: lang };
-      }
-      if (response.status === 404) {
-        ENGLISH_API_CACHE.set(normalized, false);
-        return {
-          valid: false,
-          language: lang,
-          error: "That word is not in the English dictionary",
-        };
-      }
-    } catch {
-      // Fall back to offline word set if external dictionary service is unreachable
-    }
+    return {
+      valid: false,
+      language: lang,
+      error: "That word is not in the English dictionary",
+    };
   }
 
   return {

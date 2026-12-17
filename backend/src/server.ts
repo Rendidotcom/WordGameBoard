@@ -119,7 +119,11 @@ function hasOtherOpenSocket(roomCode: string, userId: string, excludeMeta: Socke
   return false;
 }
 
-async function broadcastRoom(roomCode: string, lastMove: unknown = null) {
+async function broadcastRoom(
+  roomCode: string,
+  lastMove: unknown = null,
+  excludeMeta: SocketMeta | null = null,
+) {
   const { getSyncedRoom, serializeRoomForUser } = await loadRoomsModule();
   const room = getSyncedRoom(roomCode);
   if (!room) return;
@@ -127,7 +131,7 @@ async function broadcastRoom(roomCode: string, lastMove: unknown = null) {
   if (!subs) return;
 
   for (const client of subs) {
-    if (client.ws.readyState === WebSocket.OPEN) {
+    if (client !== excludeMeta && client.ws.readyState === WebSocket.OPEN) {
       client.ws.send(
         JSON.stringify({
           type: "room:state",
@@ -139,7 +143,23 @@ async function broadcastRoom(roomCode: string, lastMove: unknown = null) {
   }
 }
 
+async function broadcastChatMessage(roomCode: string, message: unknown) {
+  const subs = roomSubscribers.get(roomCode);
+  if (!subs) return;
+  const payload = JSON.stringify({
+    type: "chat:message",
+    code: roomCode,
+    message,
+  });
+  for (const client of subs) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(payload);
+    }
+  }
+}
+
 app.locals.broadcastRoom = broadcastRoom;
+app.locals.broadcastChatMessage = broadcastChatMessage;
 
 Promise.all([
   import("../../api/_lib/supabase.js"),
@@ -247,6 +267,7 @@ wss.on("connection", async (ws, req) => {
         }
 
         const {
+          addRoomChatMessage,
           finishRoomEarly,
           passRoomTurn,
           serializeRoomForUser,
@@ -280,7 +301,7 @@ wss.on("connection", async (ws, req) => {
               }),
             );
           }
-          await broadcastRoom(meta.roomCode);
+          await broadcastRoom(meta.roomCode, null, reqId ? meta : null);
           return;
         }
 
@@ -316,7 +337,7 @@ wss.on("connection", async (ws, req) => {
               }),
             );
           }
-          await broadcastRoom(meta.roomCode, result.move);
+          await broadcastRoom(meta.roomCode, result.move, reqId ? meta : null);
           return;
         }
 
@@ -336,7 +357,7 @@ wss.on("connection", async (ws, req) => {
               }),
             );
           }
-          await broadcastRoom(meta.roomCode);
+          await broadcastRoom(meta.roomCode, null, reqId ? meta : null);
           return;
         }
 
@@ -356,7 +377,7 @@ wss.on("connection", async (ws, req) => {
               }),
             );
           }
-          await broadcastRoom(meta.roomCode);
+          await broadcastRoom(meta.roomCode, null, reqId ? meta : null);
           return;
         }
 
@@ -376,7 +397,27 @@ wss.on("connection", async (ws, req) => {
               }),
             );
           }
-          await broadcastRoom(meta.roomCode);
+          await broadcastRoom(meta.roomCode, null, reqId ? meta : null);
+          return;
+        }
+
+        if (msg.type === "chat:send") {
+          const result = addRoomChatMessage(meta.roomCode, meta.user, msg.text);
+          if (!result.ok) {
+            sendActionError(result.error);
+            return;
+          }
+          if (reqId) {
+            ws.send(
+              JSON.stringify({
+                type: "action:ack",
+                reqId,
+                ok: true,
+                message: result.message,
+              }),
+            );
+          }
+          await broadcastChatMessage(meta.roomCode, result.message);
         }
       } catch (error) {
         console.error("WebSocket message error", error);

@@ -1,6 +1,6 @@
-import { getProfile, logout, syncAccount } from "./auth.js?v=6";
-import { createMultiplayerController } from "./multiplayer-ui.js?v=6";
-import { createRewardsController, playCelebrationChime } from "./rewards-ui.js?v=6";
+import { getProfile, logout, syncAccount } from "./auth.js?v=8";
+import { createMultiplayerController } from "./multiplayer-ui.js?v=8";
+import { createRewardsController, playCelebrationChime, playTileClickSound } from "./rewards-ui.js?v=8";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -211,21 +211,16 @@ function mergeAccountState(serverUser, serverMoves = []) {
   );
   const ownedIds = new Set(unlockedRewards.map((r) => r.rewardId));
   let equippedEmblem = null;
-  if (serverUser && "equippedEmblem" in serverUser && serverUser.equippedEmblem && ownedIds.has(serverUser.equippedEmblem)) {
-    equippedEmblem = serverUser.equippedEmblem;
+  if (serverUser && "equippedEmblem" in serverUser) {
+    if (serverUser.equippedEmblem && ownedIds.has(serverUser.equippedEmblem)) {
+      equippedEmblem = serverUser.equippedEmblem;
+    } else if (serverUser.equippedEmblem === null) {
+      equippedEmblem = null;
+    }
   } else if (curProfile?.equippedEmblem && ownedIds.has(curProfile.equippedEmblem)) {
     equippedEmblem = curProfile.equippedEmblem;
   } else if (snap?.equippedEmblem && ownedIds.has(snap.equippedEmblem)) {
     equippedEmblem = snap.equippedEmblem;
-  }
-
-  if (
-    curProfile &&
-    curProfile.equippedEmblem === null &&
-    (serverUser?.unlockedRewards?.length ?? 0) >= unlockedRewards.length &&
-    serverUser?.equippedEmblem === null
-  ) {
-    equippedEmblem = null;
   }
 
   profile = {
@@ -323,9 +318,19 @@ function prependMove(move) {
   return !alreadyInMemory && !alreadyInSnap;
 }
 
+let scheduledRefreshTimer = null;
+function scheduleAccountRefresh(delayMs = 300) {
+  if (scheduledRefreshTimer) clearTimeout(scheduledRefreshTimer);
+  scheduledRefreshTimer = setTimeout(() => {
+    scheduledRefreshTimer = null;
+    void refreshAccountAndViews();
+  }, delayMs);
+}
+
 const multiplayerController = createMultiplayerController({
   getProfile: () => profile,
   onStatus: showStatus,
+  getCatalogItem: rewardsController.getCatalogItem,
   onWalletUpdated: (wallet, move = null) => {
     mutationEpoch += 1;
     const isNewMove = move ? prependMove(move) : false;
@@ -339,7 +344,7 @@ const multiplayerController = createMultiplayerController({
     } else if (profile) {
       rewardsController.renderDashboard(profile, latestMoves);
     }
-    refreshAccountAndViews();
+    scheduleAccountRefresh(350);
   },
 });
 
@@ -612,6 +617,10 @@ function handleBoardClick(index) {
   boardTiles.set(index, { ...selectedTile, isNew: true });
   rack.splice(selectedRackIndex, 1);
   selectedRackIndex = null;
+  const hasSoundUnlock = (profile?.unlockedRewards ?? []).some(
+    (r) => r.rewardId === "fun-sound-fanfare",
+  );
+  playTileClickSound(hasSoundUnlock);
   renderAll();
 }
 

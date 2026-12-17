@@ -1,4 +1,4 @@
-import { apiRequest } from "./auth.js?v=6";
+import { apiRequest } from "./auth.js?v=8";
 
 const CATEGORY_LABELS = {
   emblem: "Emblem",
@@ -148,6 +148,27 @@ export function playTurnReminderSound(urgent = false) {
       osc.start(ctx.currentTime + idx * 0.11);
       osc.stop(ctx.currentTime + idx * 0.11 + 0.24);
     });
+  } catch {
+    // Ignore audio errors
+  }
+}
+
+export function playTileClickSound(enabled = false) {
+  if (!enabled) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.value = 660;
+    gain.gain.setValueAtTime(0.04, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(ctx.currentTime);
+    osc.stop(ctx.currentTime + 0.09);
   } catch {
     // Ignore audio errors
   }
@@ -338,17 +359,29 @@ export function createRewardsController({
     }
   }
 
-  async function equipEmblem(rewardId) {
+  async function equipEmblem(rewardId, buttonEl = null) {
+    const prevText = buttonEl?.textContent;
+    if (buttonEl) {
+      buttonEl.disabled = true;
+      buttonEl.textContent = "Menyimpan...";
+    }
     try {
       const result = await apiRequest("/api/rewards", {
         method: "POST",
         body: JSON.stringify({ action: "equip", rewardId }),
       });
-      onStatus("Emblem profil diperbarui.", false);
+      onStatus(
+        rewardId === null ? "Emblem dilepas dari profil." : "Emblem profil diperbarui.",
+        false,
+      );
       await onProfileRefresh(
         result.wallet ?? { equippedEmblem: result.equippedEmblem ?? null },
       );
     } catch (error) {
+      if (buttonEl) {
+        buttonEl.disabled = false;
+        buttonEl.textContent = prevText || "Pasang";
+      }
       onStatus(error.message, true);
     }
   }
@@ -448,9 +481,10 @@ export function createRewardsController({
             const eqBtn = document.createElement("button");
             eqBtn.type = "button";
             eqBtn.className = isEquipped ? "secondary-button" : "primary-button";
-            eqBtn.textContent = isEquipped ? "Terpasang" : "Pasang";
-            eqBtn.disabled = isEquipped;
-            eqBtn.addEventListener("click", () => equipEmblem(reward.id));
+            eqBtn.textContent = isEquipped ? "Lepas" : "Pasang";
+            eqBtn.addEventListener("click", () =>
+              equipEmblem(isEquipped ? null : reward.id, eqBtn),
+            );
             footer.append(eqBtn);
           }
 
@@ -539,24 +573,50 @@ export function createRewardsController({
       const footer = document.createElement("div");
       footer.className = "reward-footer";
 
+      const isEquipped = owned && reward.category === "emblem" && profile.equippedEmblem === reward.id;
       const cost = document.createElement("span");
       cost.className = "reward-cost tabular-nums";
-      cost.textContent = owned ? "Dimiliki" : `${reward.cost} poin`;
+      cost.textContent = isEquipped
+        ? "Terpasang"
+        : owned
+          ? "Dimiliki"
+          : `${reward.cost} poin`;
 
-      const actionBtn = document.createElement("button");
-      actionBtn.type = "button";
+      const actions = document.createElement("div");
+      actions.className = "reward-actions";
+
       if (owned) {
-        actionBtn.className = "secondary-button";
-        actionBtn.textContent = "Buka";
-        actionBtn.addEventListener("click", () => openRewardModal(reward));
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "secondary-button";
+        openBtn.textContent =
+          reward.category === "poster" || reward.category === "entertainment"
+            ? "Buka"
+            : "Lihat";
+        openBtn.addEventListener("click", () => openRewardModal(reward));
+        actions.append(openBtn);
+
+        if (reward.category === "emblem") {
+          const eqBtn = document.createElement("button");
+          eqBtn.type = "button";
+          eqBtn.className = isEquipped ? "secondary-button" : "primary-button";
+          eqBtn.textContent = isEquipped ? "Lepas" : "Pasang";
+          eqBtn.addEventListener("click", () =>
+            equipEmblem(isEquipped ? null : reward.id, eqBtn),
+          );
+          actions.append(eqBtn);
+        }
       } else {
-        actionBtn.className = "primary-button";
-        actionBtn.textContent = "Tukarkan";
-        actionBtn.disabled = available < reward.cost;
-        actionBtn.addEventListener("click", () => redeemReward(reward.id, actionBtn));
+        const redeemBtn = document.createElement("button");
+        redeemBtn.type = "button";
+        redeemBtn.className = "primary-button";
+        redeemBtn.textContent = "Tukarkan";
+        redeemBtn.disabled = available < reward.cost;
+        redeemBtn.addEventListener("click", () => redeemReward(reward.id, redeemBtn));
+        actions.append(redeemBtn);
       }
 
-      footer.append(cost, actionBtn);
+      footer.append(cost, actions);
       card.append(art, body, footer);
       els.shopGrid.append(card);
     });

@@ -224,3 +224,5 @@ export const REWARDS_CATALOG = Object.freeze([
 export function getRewardById(rewardId) {
   return REWARDS_CATALOG.find((item) => item.id === rewardId) ?? null;
 }
+
+export const getReward = getRewardById;

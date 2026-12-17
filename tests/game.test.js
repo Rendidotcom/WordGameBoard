@@ -10,6 +10,9 @@ import {
   normalizeWord,
 } from "../api/_lib/game.js";
 import { getRewardById } from "../api/_lib/rewards.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   CENTER_INDEX,
   createRoom,
@@ -21,9 +24,13 @@ import {
   startRoom,
   submitRoomMove,
   swapRoomTiles,
+  updatePlayerEmblemInRooms,
 } from "../api/_lib/rooms.js";
 import {
   creditMultiplayerPoints,
+  creditPersistedMove,
+  enableDiskPersistence,
+  equipPlayerEmblem,
   getFallbackMoves,
   getPlayerWallet,
   getSupabaseClient,
@@ -457,3 +464,120 @@ test("syncs client moves across sessions for the same email/account without doub
   );
   assert.equal(resyncWallet.totalPoints, 36);
 });
+
+test("credits moves with nonBlockingRemote without double counting on repeated RPC", async () => {
+  const supabase = getSupabaseClient();
+  const signUpRes = await supabase.auth.signUp({
+    email: "nonblock@example.com",
+    password: "password123",
+    options: { data: { username: "FastTurn" } },
+  });
+  assert.equal(signUpRes.error, null);
+  const user = signUpRes.data.user;
+  const token = signUpRes.data.session.access_token;
+
+  const moveId = "00000000-0000-4000-a000-000000000101";
+  const credited = await creditPersistedMove(
+    token,
+    user,
+    { word: "rumah", points: 10, language: "id", roomCode: "FAST01", moveId },
+    { nonBlockingRemote: true },
+  );
+  assert.equal(credited.wallet.totalPoints, 10);
+
+  // Repeating the same moveId must remain idempotent
+  const duplicate = await creditPersistedMove(
+    token,
+    user,
+    { word: "rumah", points: 10, language: "id", roomCode: "FAST01", moveId },
+    { nonBlockingRemote: true },
+  );
+  assert.equal(duplicate.wallet.totalPoints, 10);
+});
+
+test("equipPlayerEmblem accepts remote ownedRewardIds and updates active multiplayer rooms", () => {
+  const freshUser = {
+    id: "u-remote-emblem-1",
+    email: "emblemremote@example.com",
+    user_metadata: { username: "EmblemRemote" },
+  };
+  const friend = {
+    id: "u-remote-emblem-2",
+    email: "emblemfriend@example.com",
+    user_metadata: { username: "Friend" },
+  };
+
+  // Without remote ownership, fresh account cannot equip unowned emblem
+  const denied = equipPlayerEmblem(freshUser, "emblem-en-explorer");
+  assert.equal(denied.ok, false);
+
+  const room = createRoom(freshUser, { maxPlayers: 2, language: "en" });
+  joinRoom(room.code, friend);
+
+  // With remote ownership hydrated from DB redemptions, equipping succeeds & syncs to live rooms
+  const equipped = equipPlayerEmblem(freshUser, "emblem-en-explorer", {
+    ownedRewardIds: ["emblem-en-explorer"],
+  });
+  assert.equal(equipped.ok, true);
+  assert.equal(equipped.equippedEmblem, "emblem-en-explorer");
+
+  const updatedRooms = updatePlayerEmblemInRooms(freshUser.id, equipped.equippedEmblem);
+  assert.ok(updatedRooms.includes(room.code));
+  const serialized = serializeRoomForUser(room, friend.id);
+  const hostEntry = serialized.players.find((p) => p.id === freshUser.id);
+  assert.equal(hostEntry?.equippedEmblem, "emblem-en-explorer");
+
+  // Unequipping clears emblem cleanly
+  const unequipped = equipPlayerEmblem(freshUser, null);
+  assert.equal(unequipped.ok, true);
+  assert.equal(unequipped.equippedEmblem, null);
+});
+
+test("persists earned points, reward redemption, and equipped emblem to disk across logins", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wgb-persist-"));
+  const tmpFile = path.join(tmpDir, "state.json");
+  try {
+    enableDiskPersistence(tmpFile);
+    const supabase = getSupabaseClient();
+    const signUpRes = await supabase.auth.signUp({
+      email: "persistuser@example.com",
+      password: "password123",
+      options: { data: { username: "PersistUser" } },
+    });
+    assert.equal(signUpRes.error, null);
+    const user = signUpRes.data.user;
+
+    // Earn points from solo + multiplayer
+    recordFallbackMove(user, "quiz", "en"); // +22
+    creditMultiplayerPoints(user, { word: "rumah", points: 10, language: "id", roomCode: "PER123" }); // +10 -> 32
+
+    const emblem = getRewardById("emblem-id-sastrawan"); // 25 pts
+    const redeemed = redeemPlayerReward(user, emblem);
+    assert.equal(redeemed.ok, true);
+    assert.equal(redeemed.wallet.totalPoints, 32);
+    assert.equal(redeemed.wallet.availablePoints, 7);
+    assert.equal(redeemed.wallet.equippedEmblem, "emblem-id-sastrawan");
+
+    assert.equal(fs.existsSync(tmpFile), true);
+    const savedPayload = JSON.parse(fs.readFileSync(tmpFile, "utf8"));
+    const savedExtrasEntry = (savedPayload.accountExtras ?? []).find(([uid]) => uid === user.id);
+    assert.ok(savedExtrasEntry);
+    assert.equal(savedExtrasEntry[1].spentPoints, 25);
+    assert.equal(savedExtrasEntry[1].equippedEmblem, "emblem-id-sastrawan");
+
+    // Second-device login on same email retrieves exact points, redemption, and emblem
+    const secondDevice = await supabase.auth.signInWithPassword({
+      email: "persistuser@example.com",
+      password: "password123",
+    });
+    assert.equal(secondDevice.error, null);
+    const wallet = getPlayerWallet(secondDevice.data.user);
+    assert.equal(wallet.totalPoints, 32);
+    assert.equal(wallet.availablePoints, 7);
+    assert.equal(wallet.equippedEmblem, "emblem-id-sastrawan");
+    assert.equal(wallet.unlockedRewards.some((r) => r.rewardId === "emblem-id-sastrawan"), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

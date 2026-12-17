@@ -23,6 +23,10 @@ export function setPlayerConnected(
   userId: string,
   connected: boolean,
 ): void;
+export function updatePlayerEmblemInRooms(
+  userId: string,
+  equippedEmblem: string | null,
+): string[];
 export function submitRoomMove(
   code: string,
   user: RoomUser,

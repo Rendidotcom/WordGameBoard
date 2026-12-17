@@ -1,5 +1,5 @@
-import { apiRequest } from "./auth.js?v=7";
-import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=7";
+import { apiRequest } from "./auth.js?v=8";
+import { playCelebrationChime, playTurnReminderSound } from "./rewards-ui.js?v=8";
 
 const BOARD_SIZE = 15;
 const CENTER = Math.floor(BOARD_SIZE / 2);
@@ -33,6 +33,7 @@ export function createMultiplayerController({
   getProfile,
   onStatus,
   onWalletUpdated,
+  getCatalogItem,
 }) {
   let selectedMaxPlayers = 2;
   let selectedLang = "id";
@@ -245,8 +246,9 @@ export function createMultiplayerController({
     }
   }
 
-  async function syncRoomNow() {
-    if (!currentRoom || isPollInFlight) return;
+  async function syncRoomNow({ force = false } = {}) {
+    if (!currentRoom) return;
+    if (isPollInFlight && !force) return;
     const code = currentRoom.code;
     const reqSeq = ++roomPollSeq;
     isPollInFlight = true;
@@ -259,7 +261,9 @@ export function createMultiplayerController({
     } catch {
       // Ignore transient poll errors
     } finally {
-      isPollInFlight = false;
+      if (reqSeq === roomPollSeq) {
+        isPollInFlight = false;
+      }
     }
   }
 
@@ -289,8 +293,8 @@ export function createMultiplayerController({
         socket.close();
       }
 
-      // Poll every 500ms when WS is not healthy, or every ~1.5s as a safety check
-      if (wsHealthy && ticks % 3 !== 0) return;
+      // Poll every 500ms when WS is not healthy, or every 3s as a lightweight safety net
+      if (wsHealthy && ticks % 6 !== 0) return;
       await syncRoomNow();
     }, 500);
   }
@@ -462,7 +466,7 @@ export function createMultiplayerController({
 
     if (remainingMs <= 0 && Date.now() - lastExpirySyncAt > 800) {
       lastExpirySyncAt = Date.now();
-      void syncRoomNow();
+      void syncRoomNow({ force: true });
     }
   }
 
@@ -494,6 +498,8 @@ export function createMultiplayerController({
           ? Date.now() + Math.max(0, room.remainingMs)
           : room.turnExpiresAt - serverClockOffset;
       if (turnChanged || !localTurnDeadlineMs) {
+        localTurnDeadlineMs = candidateDeadline;
+      } else if (Math.abs(candidateDeadline - localTurnDeadlineMs) > 900) {
         localTurnDeadlineMs = candidateDeadline;
       } else {
         localTurnDeadlineMs = Math.min(localTurnDeadlineMs, candidateDeadline);
@@ -938,7 +944,7 @@ export function createMultiplayerController({
     renderBoardAndRack();
   }
 
-  async function sendRoomCommand(httpBody, wsType, wsPayload = {}, wsTimeoutMs = 1800) {
+  async function sendRoomCommand(httpBody, wsType, wsPayload = {}, wsTimeoutMs = 3200) {
     const canUseWs =
       wsType &&
       socket &&
@@ -964,10 +970,16 @@ export function createMultiplayerController({
       }
     }
 
-    return apiRequest("/api/rooms", {
-      method: "POST",
-      body: JSON.stringify(httpBody),
-    });
+    try {
+      return await apiRequest("/api/rooms", {
+        method: "POST",
+        body: JSON.stringify(httpBody),
+      });
+    } catch (httpErr) {
+      // If WS processed the action just before timeout or turn shifted, snap UI to authoritative state
+      void syncRoomNow({ force: true });
+      throw httpErr;
+    }
   }
 
   async function submitWord() {
@@ -999,7 +1011,7 @@ export function createMultiplayerController({
         },
         "word:submit",
         { placements },
-        3500,
+        4200,
       );
       if (data.move?.id) {
         lastSyncedMoveId = data.move.id;
@@ -1038,7 +1050,7 @@ export function createMultiplayerController({
         { action, code: currentRoom.code },
         wsType,
         {},
-        1800,
+        3200,
       );
       if (data?.room) {
         applyRoomState(data.room);
@@ -1241,9 +1253,21 @@ export function createMultiplayerController({
       nameRow.className = "mp-player-name";
       const dot = document.createElement("span");
       dot.className = `presence-dot ${p.connected ? "online" : ""}`;
+      nameRow.append(dot);
+
+      const emblemItem = p.equippedEmblem ? getCatalogItem?.(p.equippedEmblem) : null;
+      if (emblemItem) {
+        const badge = document.createElement("span");
+        badge.className = "mp-player-emblem";
+        badge.textContent = emblemItem.symbol || "★";
+        badge.style.background = emblemItem.accent || "#2948b8";
+        badge.title = emblemItem.title || "";
+        nameRow.append(badge);
+      }
+
       const nameText = document.createElement("span");
       nameText.textContent = p.id === me?.id ? `${p.username} (Kamu)` : p.username;
-      nameRow.append(dot, nameText);
+      nameRow.append(nameText);
 
       if (isActiveTurn) {
         const turnTag = document.createElement("span");

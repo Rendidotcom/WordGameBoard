@@ -225,6 +225,18 @@ export function setPlayerConnected(code, userId, connected) {
   return room;
 }
 
+export function updatePlayerEmblemInRooms(userId, equippedEmblem) {
+  const updatedRoomCodes = [];
+  for (const room of rooms.values()) {
+    const player = room.players.find((p) => p.id === userId);
+    if (player && player.equippedEmblem !== equippedEmblem) {
+      player.equippedEmblem = equippedEmblem ?? null;
+      updatedRoomCodes.push(room.code);
+    }
+  }
+  return updatedRoomCodes;
+}
+
 function clearTurnTimer(room) {
   if (room?.turnTimeoutHandle) {
     clearTimeout(room.turnTimeoutHandle);
@@ -584,14 +596,20 @@ export async function submitRoomMove(code, user, placements, accessToken = null)
   };
   room.moves.unshift(moveRecord);
 
-  // Accumulate points into the player's personal account wallet
-  const creditResult = await creditPersistedMove(accessToken, user, {
-    word,
-    points: earnedPoints,
-    language: room.language,
-    roomCode: room.code,
-    moveId,
-  });
+  // Accumulate points into the player's personal account wallet immediately
+  // without blocking the realtime turn transition on remote DB latency.
+  const creditResult = await creditPersistedMove(
+    accessToken,
+    user,
+    {
+      word,
+      points: earnedPoints,
+      language: room.language,
+      roomCode: room.code,
+      moveId,
+    },
+    { nonBlockingRemote: true },
+  );
 
   if (room.tileBag.length === 0 && currentPlayer.rack.length === 0) {
     finalizeRoom(room);

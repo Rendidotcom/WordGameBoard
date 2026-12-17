@@ -65,6 +65,9 @@ app.post("/api/save-score", (req, res, next) =>
 app.post("/api/sync", (req, res, next) =>
   runApi("../../api/sync.js", req, res, next),
 );
+app.post("/api/redeem", (req, res, next) =>
+  runApi("../../api/redeem.js", req, res, next),
+);
 app.all("/api/rewards", (req, res, next) =>
   runApi("../../api/rewards.js", req, res, next),
 );
@@ -158,8 +161,20 @@ async function broadcastChatMessage(roomCode: string, message: unknown) {
   }
 }
 
+async function syncPlayerRoomsEmblem(
+  userId: string,
+  equippedEmblem: string | null,
+) {
+  const { updatePlayerEmblemInRooms } = await loadRoomsModule();
+  const roomCodes = updatePlayerEmblemInRooms(userId, equippedEmblem);
+  for (const code of roomCodes) {
+    await broadcastRoom(code);
+  }
+}
+
 app.locals.broadcastRoom = broadcastRoom;
 app.locals.broadcastChatMessage = broadcastChatMessage;
+app.locals.syncPlayerRoomsEmblem = syncPlayerRoomsEmblem;
 
 Promise.all([
   import("../../api/_lib/supabase.js"),

@@ -1,7 +1,49 @@
+import crypto from "node:crypto";
 import { getAuthenticatedClient, getSupabaseClient } from "./supabase.js";
 
 const ACCESS_COOKIE = "wgb_access";
 const REFRESH_COOKIE = "wgb_refresh";
+const VERIFIED_TOKEN_CACHE = new Map();
+const TOKEN_CACHE_MAX_TTL_MS = 15_000;
+
+function getTokenCacheKey(token) {
+  return crypto.createHash("sha256").update(String(token)).digest("hex");
+}
+
+function getJwtExpiryMs(token) {
+  try {
+    const parts = String(token).split(".");
+    if (parts.length !== 3) return null;
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    return typeof payload?.exp === "number" ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+function getCachedUser(token) {
+  const key = getTokenCacheKey(token);
+  const entry = VERIFIED_TOKEN_CACHE.get(key);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    VERIFIED_TOKEN_CACHE.delete(key);
+    return null;
+  }
+  return entry.user;
+}
+
+function cacheVerifiedUser(token, user) {
+  if (!token || !user?.id || String(token).startsWith("mock_access_")) return;
+  const jwtExpMs = getJwtExpiryMs(token);
+  const now = Date.now();
+  const maxUntil = now + TOKEN_CACHE_MAX_TTL_MS;
+  const expiresAt = jwtExpMs ? Math.min(maxUntil, jwtExpMs - 1000) : maxUntil;
+  if (expiresAt <= now) return;
+  if (VERIFIED_TOKEN_CACHE.size > 500) {
+    VERIFIED_TOKEN_CACHE.clear();
+  }
+  VERIFIED_TOKEN_CACHE.set(getTokenCacheKey(token), { user, expiresAt });
+}
 
 function parseCookies(cookieHeader = "") {
   return Object.fromEntries(
@@ -56,6 +98,10 @@ export function setSessionCookies(req, res, session) {
 }
 
 export function clearSessionCookies(req, res) {
+  const cookies = parseCookies(req?.headers?.cookie);
+  if (cookies[ACCESS_COOKIE]) {
+    VERIFIED_TOKEN_CACHE.delete(getTokenCacheKey(cookies[ACCESS_COOKIE]));
+  }
   const secure = isSecureRequest(req);
   res.setHeader("Set-Cookie", [
     cookie(ACCESS_COOKIE, "", { maxAge: 0, secure }),
@@ -70,6 +116,13 @@ export async function getRequestUser(req, res) {
 
   if (!accessToken && !refreshToken) return null;
 
+  if (accessToken) {
+    const cachedUser = getCachedUser(accessToken);
+    if (cachedUser) {
+      return { user: cachedUser, accessToken };
+    }
+  }
+
   const supabase = getSupabaseClient();
   let user = null;
   let error = null;
@@ -78,6 +131,9 @@ export async function getRequestUser(req, res) {
     const authenticated = await supabase.auth.getUser(accessToken);
     user = authenticated.data.user;
     error = authenticated.error;
+    if (!error && user) {
+      cacheVerifiedUser(accessToken, user);
+    }
   } else {
     error = new Error("Access token missing");
   }
@@ -91,11 +147,12 @@ export async function getRequestUser(req, res) {
       user = refreshed.data.user;
       error = null;
       accessToken = refreshed.data.session.access_token;
+      cacheVerifiedUser(accessToken, user);
     }
   }
 
   if (error || !user) return null;
-  return { user, accessToken: accessToken };
+  return { user, accessToken };
 }
 
 export function getUserClient(accessToken) {

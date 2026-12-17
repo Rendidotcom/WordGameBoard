@@ -1,10 +1,46 @@
 import { getRequestUser, getUserClient } from "./_lib/auth.js";
 import { requireMethod, sendJson } from "./_lib/http.js";
 import {
+  flushPendingRemoteWrites,
   getFallbackMoves,
   getOrCreateFallbackProfile,
   getPlayerWallet,
+  syncExtrasFromRemote,
 } from "./_lib/supabase.js";
+
+async function fetchProfileRow(client, userId) {
+  const full = await client
+    .from("profiles")
+    .select("id, username, points, equipped_emblem")
+    .eq("id", userId)
+    .maybeSingle();
+  if (!full.error) return { row: full.data, error: null, hasEmblemCol: true };
+
+  const basic = await client
+    .from("profiles")
+    .select("id, username, points")
+    .eq("id", userId)
+    .maybeSingle();
+  return { row: basic.data, error: basic.error, hasEmblemCol: false };
+}
+
+async function fetchMoveRows(client, userId) {
+  const full = await client
+    .from("game_moves")
+    .select("id, word, points, language, mode, room_code, created_at")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(100);
+  if (!full.error) return { rows: full.data, error: null };
+
+  const basic = await client
+    .from("game_moves")
+    .select("id, word, points, created_at")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(100);
+  return { rows: basic.data, error: basic.error };
+}
 
 export default async function handler(req, res) {
   if (!requireMethod(req, res, "GET")) return res;
@@ -16,29 +52,16 @@ export default async function handler(req, res) {
       return sendJson(res, 401, { error: "Authentication required" });
     }
 
+    await flushPendingRemoteWrites(authenticated.user.id);
+
     const client = getUserClient(authenticated.accessToken);
     const [
-      { data: profileRow, error: profileError },
-      { data: emblemRow },
-      { data: moveRows, error: movesError },
+      { row: profileRow, error: profileError, hasEmblemCol },
+      { rows: moveRows, error: movesError },
       { data: redemptionRows, error: redemptionError },
     ] = await Promise.all([
-      client
-        .from("profiles")
-        .select("id, username, points")
-        .eq("id", authenticated.user.id)
-        .maybeSingle(),
-      client
-        .from("profiles")
-        .select("equipped_emblem")
-        .eq("id", authenticated.user.id)
-        .maybeSingle(),
-      client
-        .from("game_moves")
-        .select("id, word, points, created_at")
-        .eq("user_id", authenticated.user.id)
-        .order("created_at", { ascending: false })
-        .limit(100),
+      fetchProfileRow(client, authenticated.user.id),
+      fetchMoveRows(client, authenticated.user.id),
       client
         .from("reward_redemptions")
         .select("reward_id, cost_points, created_at")
@@ -58,7 +81,6 @@ export default async function handler(req, res) {
 
     const profile = profileRow ?? getOrCreateFallbackProfile(authenticated.user);
     const basePoints = !profileError && typeof profileRow?.points === "number" ? profileRow.points : null;
-    const wallet = getPlayerWallet(authenticated.user, basePoints);
     const remoteSpentPoints = !redemptionError && Array.isArray(redemptionRows)
       ? redemptionRows.reduce((sum, row) => sum + Number(row.cost_points ?? 0), 0)
       : 0;
@@ -68,6 +90,21 @@ export default async function handler(req, res) {
           unlockedAt: row.created_at,
         }))
       : [];
+    const remoteEmblem =
+      hasEmblemCol && profileRow && "equipped_emblem" in profileRow
+        ? profileRow.equipped_emblem ?? null
+        : undefined;
+
+    if (!redemptionError || remoteEmblem !== undefined || typeof basePoints === "number") {
+      syncExtrasFromRemote(authenticated.user, {
+        unlockedRewards: remoteUnlockedRewards,
+        spentPoints: remoteSpentPoints,
+        equippedEmblem: remoteEmblem,
+        basePoints,
+      });
+    }
+
+    const wallet = getPlayerWallet(authenticated.user, basePoints);
     const unlockedMap = new Map();
     for (const item of [...remoteUnlockedRewards, ...wallet.unlockedRewards]) {
       if (item?.rewardId && !unlockedMap.has(item.rewardId)) {
@@ -89,8 +126,20 @@ export default async function handler(req, res) {
     const remoteMoves = !movesError && Array.isArray(moveRows) ? moveRows : [];
     const mergedMap = new Map();
     for (const move of [...localMoves, ...remoteMoves]) {
-      if (move?.id && !mergedMap.has(move.id)) {
-        mergedMap.set(move.id, move);
+      if (move?.id) {
+        const existing = mergedMap.get(move.id);
+        mergedMap.set(
+          move.id,
+          existing
+            ? {
+                ...existing,
+                ...move,
+                language: existing.language || move.language || "id",
+                mode: existing.mode || move.mode || "solo",
+                room_code: existing.room_code || move.room_code || null,
+              }
+            : move,
+        );
       }
     }
     const moves = [...mergedMap.values()]
@@ -105,7 +154,8 @@ export default async function handler(req, res) {
         points: persistentTotalPoints,
         availablePoints: persistentAvailablePoints,
         spentPoints: persistentSpentPoints,
-        equippedEmblem: emblemRow?.equipped_emblem ?? wallet.equippedEmblem,
+        equippedEmblem:
+          remoteEmblem !== undefined ? remoteEmblem : wallet.equippedEmblem,
         unlockedRewards: mergedUnlockedRewards,
         matchesPlayed: wallet.matchesPlayed,
         multiplayerWins: wallet.multiplayerWins,

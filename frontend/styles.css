@@ -904,6 +904,18 @@ button:disabled {
   font-weight: 700;
 }
 
+.mp-player-emblem {
+  display: inline-grid;
+  width: 1.35rem;
+  height: 1.35rem;
+  flex-shrink: 0;
+  place-items: center;
+  color: #fff;
+  border-radius: 0.35rem;
+  font-size: 0.62rem;
+  font-weight: 800;
+}
+
 .presence-dot {
   width: 8px;
   height: 8px;
@@ -1100,11 +1112,18 @@ button:disabled {
 
 .reward-footer {
   display: flex;
-  gap: 0.65rem;
+  gap: 0.5rem;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   padding-top: 0.75rem;
   border-top: 1px solid var(--line);
+}
+
+.reward-actions {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
 }
 
 .reward-cost {
